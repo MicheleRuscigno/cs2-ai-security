@@ -1,0 +1,117 @@
+**Lingua:** [English](README.md) | Italiano
+
+# CS2 AI & Adversarial Anti-Cheat Portfolio
+
+Sistema modulare end-to-end di **Computer Vision**, **Adversarial Machine Learning** e **Pro-Player Imitation Learning** progettato per studiare attacchi e difese contro vision-based aimbot su Counter-Strike 2 (solo cattura schermo su video POV YouTube e sessioni offline locali contro bot, nessuna lettura/modifica della memoria di gioco).
+
+---
+
+## Step 1 & Step 2.8 — Vision Pipeline & Adversarial Anti-Cheat (Paired A/B Benchmark)
+
+Inferenza locale leggera su CPU-only (**Intel Core i7-1255U / Iris Xe**, zero CUDA) con `YOLOv8n` esportato in **Intel OpenVINO** (`models/yolov8n_openvino_model/`).
+
+![Scientific Benchmark](data/scientific_report_v2.png)
+
+Valutazione Paired A/B su **25 frame attivi** di gameplay **CS2 Aim Botz** (stessi identici frame, `YOLOv8n` OpenVINO, budget di perturbazione `L_inf = 0.025`):
+
+| Modalita | Efficacia | Qualita Visiva (PSNR) | Note |
+| :--- | :---: | :---: | :--- |
+| **Cached MTD (`eps=0.025`)** | `-9.6%` target rilevati | **42.5 dB** | Ultra-veloce su CPU (~4 ms/frame), ma limitato contro bersagli nitidi |
+| **True Per-Frame PGD (`eps=0.025`)** | **`-67.3%` target rilevati** | **38.3 dB** | Sopra la soglia di impercettibilita umana (`32 dB`) |
+| **Adversarial Honeypot (`alpha=0.30`)** | `12.0%` trigger rate | Stealth | Trappola discreta, sensibile allo sfondo scuro dell'HUD |
+| **Adversarial Honeypot (`alpha=0.50`)** | **`92.0%` trigger rate** | Bilanciata | Induce falsi positivi `person` per smascherare vision-cheat |
+
+- **Contesto sperimentale (`aim_botz`):** la mappa rappresenta un *worst-case stress test* per il blinding, poiche i bot sono fermi su sfondi puliti e ad alto contrasto (condizione ideale per YOLO).
+- **Impatto HUD/Killfeed sull'Honeypot:** il calo del trigger rate a `alpha=0.30` (12.0%) e dovuto alla presenza del killfeed scuro/denso nell'angolo in alto a destra, superato portando l'opacita a `alpha=0.50` (92.0%).
+
+---
+
+## Step 3 — Pro-Player Imitation Learning Agent (`CS2ProAimNet`)
+
+Per valutare l'impatto reale dell'anti-cheat sul comportamento di un agente autonomo (oltre le sole bounding box), e stato addestrato su **Google Colab (GPU T4)** un agente di Behavioral Cloning (`CS2ProAimNet`) su veri match competitivi HLTV dal dataset **`ArnieRamesh/CounterStrike-Dataset`**:
+
+- **Data Engineering & Bilanciamento:** campionamento distribuito uniformemente su tutto il dataset (evitando il bias dei primi secondi di spawn), estrazione del vero bit `fire` (indice `7`, frequenza reale `4.25%` su `1.928` campioni con target visibili) e gestione dello sbilanciamento con `BCEWithLogitsLoss(pos_weight=10.0)`.
+- **Performance di Validazione & Deploy:** raggiunti **`93.5%` Val Shoot Accuracy** e **`51.0%` Val Shoot F1-Score**, poi esportato in un singolo file `ONNX` (`opset 17`) per inferenza CPU locale `< 1 ms` tramite `onnxruntime` (`src/agent.py`).
+
+![Pro Imitation Learning Training Curves](data/step3_training_curves.png)
+
+### Valutazione End-to-End (`YOLO -> CS2ProAimNet`) su 20 frame attivi (`CS2 Aim Botz`)
+
+| Condizione | Shoot Rate | Aim Disruption / Bait | Qualita Visiva (PSNR) |
+| :--- | :---: | :---: | :---: |
+| **CLEAN (Baseline)** | `35.0%` | `--` | `INF` |
+| **Per-Frame PGD (`eps=0.025`)** | **`5.0%` (`-85.7%` drop)** | **`80.0%` Aim Disruption** | **`38.30 dB`** |
+| **Honeypot (`alpha=0.50`)** | `--` | **`100.0%` YOLO Trigger / `95.0%` Agent Baited** | Patch stealth EOT+TV |
+
+![End-to-End Pro Agent Evaluation](data/agent_evaluation_report.png)
+
+---
+
+## Step 4 — Adversarial Arms Race & Defense-in-Depth (`Feature Squeezing`)
+
+Per simulare un attaccante avanzato che tenta di neutralizzare l'anti-cheat avversario, e stata implementata in `src/defense.py` la contromisura **Feature Squeezing** (ispirata a *Xu et al., NDSS*) in puro OpenCV/NumPy (`JPEG quality=65 + Median 3x3`, latenza **`7.07 ms/frame`** su CPU).
+
+### Risultati Arms Race su 20 frame attivi (`CS2 Aim Botz`)
+
+| Condizione | Target / Frame | Agent Shoot Rate | Aim Disruption / Agent Baited |
+| :--- | :---: | :---: | :---: |
+| **1. CLEAN** | `1.80` | `50.0%` | `--` |
+| **2. PGD (`0.025`) — No Defense** | `0.75` (`-58%`) | `20.0%` | `65.0%` Disruption |
+| **3. PGD (`0.025`) + Defense (`JPEG+Median`)** | **`0.95` (`+19.0%` recovery)** | `15.0%` | `60.0%` Disruption |
+| **4. HONEYPOT (`0.50`) — No Defense** | `--` | `100.0%` Trigger | `100.0%` Baited |
+| **5. HONEYPOT (`0.50`) + Defense (`JPEG+Median`)** | `--` | `20.0%` Trigger | `20.0%` Baited |
+
+![Arms Race Defense Evaluation](data/step4_defense_report.png)
+
+**Takeaway Tecnico (Defense-in-Depth):**
+Feature Squeezing consente al cheat di recuperare parzialmente i bersagli persi sotto PGD (`+19.0%` target recovery) e riduce drasticamente l'efficacia immediata dell'Honeypot; tuttavia, la perdita di dettaglio introdotta dal filtro limita comunque la confidenza di sparo dell'agente (`Shoot Rate 15.0%` vs `50.0%` CLEAN) e lascia un **`20%` di Honeypot Bait Rate** residuo — piu che sufficiente per un rilevamento statistico ad alta confidenza nell'arco di una singola partita. Nessuna singola difesa basta da sola: serve un'architettura **Defense-in-Depth**.
+
+---
+
+## Production Architecture Insights
+
+1. **Blinding lato GPU tramite Shader Dinamici:** Il salto da `-9.6%` (perturbazione generica in cache) a `-67.3%` (PGD adattivo per-frame) a `38.3 dB` dimostra che la perturbazione deve aderire alla geometria reale dei bersagli. In produzione questo si implementa lato GPU tramite **shader dinamici applicati alle texture/skin dei giocatori nemici**, a costo trascurabile e impercettibile per il giocatore umano.
+2. **Honeypot Contestuali & Rotazione Lato Server:** La patch avversaria puo essere integrata in modo naturale su **armi cadute a terra o prop ambientali** per smascherare aimbot/triggerbot basati su CV. Ruotando il **seed lato server a ogni partita** (Moving Target Defense), si impedisce agli sviluppatori di cheat di raccogliere un dataset fisso per adversarial training o filtri mirati.
+
+---
+
+## Project Structure & Quickstart
+
+```text
+cs2-ai-security/
+├── config.py                                  # Configurazione centralizzata (cattura, OpenVINO, PGD, Honeypot)
+├── main.py                                    # Demo live interattiva (YOLO OpenVINO + MTD + Honeypot + PSNR)
+├── benchmark.py                               # Benchmark Paired A/B (Step 2.8: Cached MTD vs Per-Frame PGD)
+├── evaluate_agent.py                          # Valutazione End-to-End (Step 3: YOLO -> Pro IL Agent)
+├── evaluate_defense.py                        # Benchmark Arms Race (Step 4: Feature Squeezing vs PGD & Honeypot)
+├── generate_report.py                         # Generatore grafici da sessioni CSV live
+├── notebooks/
+│   └── step3_imitation_learning_colab.ipynb   # Training Behavioral Cloning su Colab GPU T4 -> ONNX
+├── src/
+│   ├── capture.py                             # Cattura schermo multi-monitor (mss + pygetwindow)
+│   ├── vision.py                              # Detector YOLOv8n accelerato con Intel OpenVINO
+│   ├── attack.py                              # PGD Stealth, MTD Pool, Perceptual Masking, Honeypot EOT+TV
+│   ├── agent.py                               # Inferenza ONNX Runtime CPU (<1 ms) per CS2ProAimNet
+│   ├── defense.py                             # Contromisure Feature Squeezing (JPEG, Median, Bit-Depth)
+│   └── metrics.py                             # Logger CSV per frame (incluso PSNR live)
+└── data/                                      # Grafici e CSV dei benchmark riproducibili
+```
+
+### Setup rapido (Windows — CPU-only)
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+### Comandi principali
+- **Demo live interattiva:** `.\.venv\Scripts\python.exe main.py` (`a` Attack, `h` Honeypot, `u/i` Epsilon, `j/k` Alpha, `r` REC CSV, `m` Monitor, `q` Esci)
+- **Benchmark Paired A/B (Step 2.8):** `.\.venv\Scripts\python.exe benchmark.py`
+- **Valutazione End-to-End Agente Pro (Step 3):** `.\.venv\Scripts\python.exe evaluate_agent.py` *(richiede `models/cs2_il_agent.onnx` generato dal notebook Colab)*
+- **Benchmark Arms Race & Feature Squeezing (Step 4):** `.\.venv\Scripts\python.exe evaluate_defense.py`
+
+---
+
+## Ethical & Research Disclaimer
+
+Questo progetto ha scopo esclusivamente **accademico, difensivo e di ricerca** nel campo dell'Adversarial Machine Learning e della sicurezza dei sistemi di Computer Vision. Tutti gli esperimenti sono stati condotti su video pre-registrati e sessioni offline locali tramite sola cattura schermo, senza alcuna lettura/iniezione nella memoria di gioco e senza alcun utilizzo in partite online o server competitivi.

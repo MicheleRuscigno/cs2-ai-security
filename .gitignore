@@ -1,0 +1,18 @@
+# Ambienti virtuali e cache Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Pesi e modelli locali pesanti / cache adversarial
+models/*.pt
+models/*openvino*
+models/*.npy
+models/*.onnx
+
+# Log temporanei e report intermedi
+data/session_*.csv
+data/anti_cheat_report.png
+data/scientific_report.png
+data/paired_benchmark.csv

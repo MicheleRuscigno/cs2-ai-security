@@ -1,0 +1,10 @@
+# Installa prima PyTorch CPU-only:
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+ultralytics
+openvino
+mss
+opencv-python
+numpy
+pygetwindow
+matplotlib
+onnxruntime
