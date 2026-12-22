@@ -4,6 +4,13 @@
 
 Sistema modulare end-to-end di **Computer Vision**, **Adversarial Machine Learning** e **Pro-Player Imitation Learning** progettato per studiare attacchi e difese contro vision-based aimbot su Counter-Strike 2 (solo cattura schermo su video POV YouTube e sessioni offline locali contro bot, nessuna lettura/modifica della memoria di gioco).
 
+## In Breve (Spiegazione Non Tecnica)
+
+- **Il Problema:** I trucchi moderni nei videogiochi competitivi non modificano piu la memoria del gioco; usano l'intelligenza artificiale per limitarsi a "guardare" lo schermo come farebbe un essere umano e mirare in automatico, risultando quasi invisibili agli anti-cheat tradizionali.
+- **L'Idea:** Invece di scansionare il computer del giocatore, questo progetto testa una **difesa intelligenza artificiale contro intelligenza artificiale** applicata direttamente alle immagini del gioco con due tecniche: un rumore visivo microscopico (invisibile all'occhio umano, ma capace di "accecare" il programma automatico) e piccole "trappole" visive che un umano ignora ma che un bot prende di mira per riflesso.
+- **L'Esperimento:** Per mettere alla prova queste difese in modo realistico, abbiamo costruito un intero giocatore automatico simulato ("occhi" per riconoscere i personaggi piu un "cervello" allenato guardando vere partite di giocatori professionisti) e abbiamo poi simulato una corsa agli armamenti in cui il bot applica filtri all'immagine per provare ad aggirare le difese.
+- **Il Risultato:** Anche quando il bot aggiunge filtri per ripulire l'immagine e reagire, combinare il disturbo visivo con le trappole comportamentali continua a smascherare il comportamento robotico, dimostrando perche una difesa a piu strati funziona sempre meglio di una singola contromisura.
+
 ---
 
 ## Step 1 & Step 2.8 — Vision Pipeline & Adversarial Anti-Cheat (Paired A/B Benchmark)

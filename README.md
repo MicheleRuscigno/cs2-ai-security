@@ -4,6 +4,13 @@
 
 Modular end-to-end **Computer Vision**, **Adversarial Machine Learning**, and **Pro-Player Imitation Learning** system designed to evaluate offensive and defensive countermeasures against vision-based aimbots in Counter-Strike 2 (screen-capture only on YouTube POV videos and local offline bot sessions; zero game-memory access).
 
+## The Big Picture (Non-Technical Overview)
+
+- **The Problem:** Modern video game cheats no longer hack the game's memory; they use AI to simply "watch" the screen like a human and aim automatically, making them very hard for traditional anti-cheats to detect.
+- **The Idea:** Instead of scanning the player's PC, this project tests an **AI-vs-AI defense** directly on the video feed using two techniques: adding microscopic visual noise (invisible to human eyes, but blinding to the AI cheat) and placing subtle visual "traps" (honeypots) that humans ignore but AI bots instinctively aim at.
+- **The Experiment:** To test these defenses realistically, we built a complete simulated cheat ("eyes" to spot players plus a "brain" trained on real pro-player CS2 replays) and then simulated an arms race where the cheat tries to filter out our defenses.
+- **The Takeaway:** Even when the cheat adds image filters to fight back, combining visual disruption with behavioral traps still exposes robotic behavior, demonstrating why layered defense works better than any single trick.
+
 ---
 
 ## Step 1 & Step 2.8 — Vision Pipeline & Adversarial Anti-Cheat (Paired A/B Benchmark)
