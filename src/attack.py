@@ -1,4 +1,4 @@
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -325,3 +325,177 @@ class AdversarialAntiCheat:
                 if inter / trap_area >= 0.25:
                     return True
         return False
+
+
+def _boxes_overlap(a: Box, b: Box, pad: int = 12) -> bool:
+    ax1, ay1, ax2, ay2 = a[0] - pad, a[1] - pad, a[2] + pad, a[3] + pad
+    bx1, by1, bx2, by2 = b
+    return not (ax2 <= bx1 or ax1 >= bx2 or ay2 <= by1 or ay1 >= by2)
+
+
+def generate_hallucination_honeypot(
+    frame: np.ndarray,
+    model: torch.nn.Module,
+    existing_boxes: Optional[List[Detection]] = None,
+    eps: float = 0.04,
+    alpha: float = 0.006,
+    steps: int = 25,
+    seed: Optional[int] = None,
+    conf_threshold: float = config.CONF_THRESHOLD,
+    detector: Any = None,
+) -> Dict[str, Any]:
+    """Targeted PGD Hallucination invisibile e randomizzato (posizione + scala uniche per frame).
+
+    Ottimizza una micro-perturbazione L_inf <= eps solo dentro una ROI di sfondo libera
+    per indurre YOLOv8 ad allucinare una persona su un muro vuoto.
+    """
+    h, w = frame.shape[:2]
+    rng = np.random.default_rng(seed)
+
+    # Margini HUD da evitare (radar in alto a sx, killfeed in alto a dx, arma/HP in basso)
+    margin_x = max(30, int(w * 0.12))
+    margin_top = max(85, int(h * 0.28))
+    margin_bottom = max(75, int(h * 0.20))
+
+    # Scala randomizzata con proporzioni realistiche da bersaglio umano
+    rw = int(rng.integers(76, min(118, max(77, w // 5))))
+    rh = int(rng.integers(104, min(156, max(105, h // 3))))
+
+    max_x1 = max(margin_x + 1, w - margin_x - rw)
+    max_y1 = max(margin_top + 1, h - margin_bottom - rh)
+
+    occ_boxes: List[Box] = [(int(b[0]), int(b[1]), int(b[2]), int(b[3])) for b in (existing_boxes or [])]
+    chosen_roi: Optional[Box] = None
+    best_fallback: Box = (margin_x, margin_top, margin_x + rw, margin_top + rh)
+    best_overlap_area = float("inf")
+
+    for _ in range(60):
+        x1 = int(rng.integers(margin_x, max_x1))
+        y1 = int(rng.integers(margin_top, max_y1))
+        cand: Box = (x1, y1, x1 + rw, y1 + rh)
+        if not any(_boxes_overlap(cand, ob, pad=14) for ob in occ_boxes):
+            chosen_roi = cand
+            break
+        ov_area = 0.0
+        for ob in occ_boxes:
+            ix1, iy1 = max(cand[0], ob[0]), max(cand[1], ob[1])
+            ix2, iy2 = min(cand[2], ob[2]), min(cand[3], ob[3])
+            if ix2 > ix1 and iy2 > iy1:
+                ov_area += (ix2 - ix1) * (iy2 - iy1)
+        if ov_area < best_overlap_area:
+            best_overlap_area = ov_area
+            best_fallback = cand
+
+    x1, y1, x2, y2 = chosen_roi if chosen_roi is not None else best_fallback
+
+    # Letterbox esatto 640x640 (identico a Ultralytics OpenVINO predict) per trasferimento 1-to-1
+    img_sz = config.IMG_SIZE
+    scale = min(img_sz / float(w), img_sz / float(h))
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    pad_x = (img_sz - nw) // 2
+    pad_y = (img_sz - nh) // 2
+
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    resized = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    canvas_rgb = np.full((img_sz, img_sz, 3), 114, dtype=np.uint8)
+    canvas_rgb[pad_y : pad_y + nh, pad_x : pad_x + nw] = resized
+    x_clean = torch.from_numpy(canvas_rgb).float().permute(2, 0, 1).unsqueeze(0) / 255.0
+
+    rx1 = max(pad_x, min(pad_x + nw - 16, pad_x + int(round(x1 * scale))))
+    ry1 = max(pad_y, min(pad_y + nh - 16, pad_y + int(round(y1 * scale))))
+    rx2 = max(rx1 + 16, min(pad_x + nw, pad_x + int(round(x2 * scale))))
+    ry2 = max(ry1 + 16, min(pad_y + nh, pad_y + int(round(y2 * scale))))
+
+    # Targeted PGD con Random Start limitato alla sola ROI
+    torch_seed = int(rng.integers(0, 2**31 - 1))
+    gen = torch.Generator().manual_seed(torch_seed)
+    roi_clean = x_clean[:, :, ry1:ry2, rx1:rx2]
+    delta_roi = (torch.rand(roi_clean.shape, generator=gen) * 2.0 - 1.0) * (eps * 0.5)
+
+    best_score = -1.0
+    best_delta = delta_roi.clone()
+
+    for _ in range(steps):
+        delta_roi = delta_roi.detach().requires_grad_(True)
+        x_adv = x_clean.clone()
+        x_adv[:, :, ry1:ry2, rx1:rx2] = (roi_clean + delta_roi).clamp(0.0, 1.0)
+
+        raw = model(x_adv)
+        preds = raw[0] if isinstance(raw, (tuple, list)) else raw
+        cx = preds[0, 0, :]
+        cy = preds[0, 1, :]
+        person_scores = preds[0, 4 + config.TARGET_CLASS_ID, :]
+
+        in_roi = (cx >= rx1) & (cx <= rx2) & (cy >= ry1) & (cy <= ry2)
+        if in_roi.any():
+            roi_scores = person_scores[in_roi]
+            max_sc = roi_scores.max()
+            topk_sc = roi_scores.topk(min(5, roi_scores.numel())).values.mean()
+            loss = -max_sc - 0.30 * topk_sc
+        else:
+            max_sc = person_scores.max()
+            loss = -max_sc
+
+        model.zero_grad(set_to_none=True)
+        loss.backward()
+
+        score_val = float(max_sc.item())
+        if score_val > best_score:
+            best_score = score_val
+            best_delta = delta_roi.detach().clone()
+
+        if score_val >= 0.72:
+            break
+
+        with torch.no_grad():
+            delta_roi = (delta_roi - alpha * delta_roi.grad.sign()).clamp(-eps, eps)
+            delta_roi = (roi_clean + delta_roi).clamp(0.0, 1.0) - roi_clean
+
+    # Applica la perturbazione esclusivamente nella ROI del frame originale
+    delta_rgb = best_delta.squeeze(0).permute(1, 2, 0).numpy()
+    delta_bgr = delta_rgb[:, :, ::-1]
+    delta_roi_full = cv2.resize(delta_bgr, (x2 - x1, y2 - y1), interpolation=cv2.INTER_LINEAR) * 255.0
+
+    out = frame.copy()
+    roi_orig = out[y1:y2, x1:x2].astype(np.float32)
+    out[y1:y2, x1:x2] = np.clip(roi_orig + delta_roi_full, 0.0, 255.0).astype(np.uint8)
+
+    psnr_db = AdversarialAntiCheat.compute_psnr(frame, out)
+    roi_psnr_db = AdversarialAntiCheat.compute_psnr(frame[y1:y2, x1:x2], out[y1:y2, x1:x2])
+
+    # Verifica allucinazione con il detector OpenVINO se fornito
+    dets: List[Detection] = []
+    hallucinated = False
+    verified_conf = best_score
+    if detector is not None:
+        dets = detector.detect(out)
+        roi_confs = []
+        for dx1, dy1, dx2, dy2, cf in dets:
+            dcx, dcy = (dx1 + dx2) * 0.5, (dy1 + dy2) * 0.5
+            if x1 <= dcx <= x2 and y1 <= dcy <= y2:
+                roi_confs.append(cf)
+            else:
+                ix1, iy1 = max(x1, dx1), max(y1, dy1)
+                ix2, iy2 = min(x2, dx2), min(y2, dy2)
+                if ix2 > ix1 and iy2 > iy1:
+                    inter = (ix2 - ix1) * (iy2 - iy1)
+                    if inter / max(1, (x2 - x1) * (y2 - y1)) >= 0.20:
+                        roi_confs.append(cf)
+        if roi_confs:
+            hallucinated = True
+            verified_conf = float(max(roi_confs))
+        else:
+            hallucinated = False
+            verified_conf = 0.0
+    else:
+        hallucinated = best_score >= conf_threshold
+
+    return {
+        "frame": out,
+        "roi": (x1, y1, x2, y2),
+        "psnr_db": psnr_db,
+        "roi_psnr_db": roi_psnr_db,
+        "hallucinated": hallucinated,
+        "max_conf": verified_conf,
+        "detections": dets,
+    }

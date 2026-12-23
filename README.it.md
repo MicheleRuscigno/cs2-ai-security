@@ -75,6 +75,32 @@ Feature Squeezing consente al cheat di recuperare parzialmente i bersagli persi 
 
 ---
 
+## Step 5 — Honeypot Invisibile Randomizzato, Suite di Cheat Visivi & Black-Box Transferability
+
+Per superare i limiti delle trappole statiche (vulnerabili a retraining), testare cheat non-AI e valutare modelli sconosciuti, lo Step 5 introduce tre esperimenti avanzati su **19 frame attivi 16:9 puliti** (`CS2 Aim Botz`):
+
+![Invisible Randomized Honeypot Sample](data/step5_hallucination_sample.png)
+
+![Step 5 Extended Cheat Suite and Black-Box Transferability](data/step5_extended_report.png)
+
+### Riepilogo Risultati Sperimentali Step 5 (19 Frame Attivi)
+
+| Esperimento | Metrica / Condizione | Clean | PGD Evasion (`eps=0.025`) | Invisible Hallucination (`eps=0.05`) | Note |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Exp A — Hallucination** | Targeted PGD su Muro Vuoto | `--` | `--` | **`84.2%` Successo** | **Full PSNR `51.71 dB`**, **ROI PSNR `35.29 dB`**, `19/19 (100%)` ROI uniche |
+| **Exp B — Visual ESP (AI)** | Detection / Baited Rate | `100.0%` | **`42.6%`** (`-57.4%`) | **`84.2%` Baited** | Forte soppressione sotto PGD e alta iniezione di falsi ESP |
+| **Exp B — YOLO Triggerbot (AI)** | Trigger / Baited Rate | `100.0%` | **`42.1%`** (`-57.9%`) | **`84.2%` Baited** | Neutralizzato dal PGD e ingannato sui muri vuoti |
+| **Exp B — Colorbot HSV (Non-AI)** | Trigger / Baited Rate | `100.0%` | **`100.0%`** (Immune) | `52.6%` (Toni caldi muro) | Immune al PGD neurale; richiede difese complementari |
+| **Exp C — White-Box (`YOLOv8n`)** | Target Medi / Frame | `3.84` | **`1.53` (`-60.3%`)** | `--` | Perturbazione calcolata direttamente su `YOLOv8n` |
+| **Exp C — Black-Box (`YOLOv8s`)** | Target Medi / Frame | `4.95` | **`3.63` (`-26.6%`)** | `--` | **Transferability Ratio: `44.1%`** su modello sconosciuto |
+
+**Analisi Scientifica Onesta:**
+1. **Perche Randomizzazione + Invisibilita (PSNR) impediscono il Retraining:** variando posizione `(x, y)`, scala `(w, h)` e Random Start del PGD a ogni singolo frame (`100%` di ROI uniche) dentro il vincolo `L_inf <= 0.05` (`Full PSNR 51.71 dB`, `ROI PSNR 35.29 dB`, sopra la soglia di impercettibilita umana di `32 dB`), lo sviluppatore del cheat non puo raccogliere un template fisso per riaddestrare YOLO a ignorare l'esca.
+2. **Perche il Colorbot Non-AI resiste al PGD:** il `ColorbotTriggerbot` opera puramente in spazio colore HSV senza alcuna rete neurale, quindi il rumore avversario PGD (`eps=0.025`) non ne altera il trigger rate (`100% -> 100%`). Allo stesso tempo, dipendere dal solo colore lo rende soggetto a falsi positivi sui toni caldi dei muri (`52.6%`), confermando la necessita di un approccio **Defense-in-Depth** (difese visive + comportamentali + server-side).
+3. **Black-Box Transferability (`YOLOv8n -> YOLOv8s`):** le perturbazioni generate esclusivamente su `YOLOv8n` (`-60.3%` White-Box) trasferiscono comunque su un'architettura piu grande e sconosciuta (`YOLOv8s`) producendo un calo del **`-26.6%`** (**`44.1%` di trasferibilita**). In produzione questo divario si riduce ulteriormente tramite ottimizzazione PGD *ensemble* su piu architetture contemporaneamente.
+
+---
+
 ## Production Architecture Insights
 
 1. **Blinding lato GPU tramite Shader Dinamici:** Il salto da `-9.6%` (perturbazione generica in cache) a `-67.3%` (PGD adattivo per-frame) a `38.3 dB` dimostra che la perturbazione deve aderire alla geometria reale dei bersagli. In produzione questo si implementa lato GPU tramite **shader dinamici applicati alle texture/skin dei giocatori nemici**, a costo trascurabile e impercettibile per il giocatore umano.
@@ -91,14 +117,16 @@ cs2-ai-security/
 ├── benchmark.py                               # Benchmark Paired A/B (Step 2.8: Cached MTD vs Per-Frame PGD)
 ├── evaluate_agent.py                          # Valutazione End-to-End (Step 3: YOLO -> Pro IL Agent)
 ├── evaluate_defense.py                        # Benchmark Arms Race (Step 4: Feature Squeezing vs PGD & Honeypot)
+├── evaluate_extended.py                       # Benchmark Esteso (Step 5: Hallucination, Cheat Suite, Black-Box)
 ├── generate_report.py                         # Generatore grafici da sessioni CSV live
 ├── notebooks/
 │   └── step3_imitation_learning_colab.ipynb   # Training Behavioral Cloning su Colab GPU T4 -> ONNX
 ├── src/
 │   ├── capture.py                             # Cattura schermo multi-monitor (mss + pygetwindow)
 │   ├── vision.py                              # Detector YOLOv8n accelerato con Intel OpenVINO
-│   ├── attack.py                              # PGD Stealth, MTD Pool, Perceptual Masking, Honeypot EOT+TV
+│   ├── attack.py                              # PGD Stealth, MTD Pool, Perceptual Masking, Hallucination Honeypot
 │   ├── agent.py                               # Inferenza ONNX Runtime CPU (<1 ms) per CS2ProAimNet
+│   ├── cheats_suite.py                        # Suite cheat visivi simulati (YOLO Triggerbot, HSV Colorbot, Visual ESP)
 │   ├── defense.py                             # Contromisure Feature Squeezing (JPEG, Median, Bit-Depth)
 │   └── metrics.py                             # Logger CSV per frame (incluso PSNR live)
 └── data/                                      # Grafici e CSV dei benchmark riproducibili
@@ -116,6 +144,7 @@ py -3.11 -m venv .venv
 - **Benchmark Paired A/B (Step 2.8):** `.\.venv\Scripts\python.exe benchmark.py`
 - **Valutazione End-to-End Agente Pro (Step 3):** `.\.venv\Scripts\python.exe evaluate_agent.py` *(richiede `models/cs2_il_agent.onnx` generato dal notebook Colab)*
 - **Benchmark Arms Race & Feature Squeezing (Step 4):** `.\.venv\Scripts\python.exe evaluate_defense.py`
+- **Benchmark Esteso & Black-Box Transferability (Step 5):** `.\.venv\Scripts\python.exe evaluate_extended.py` *(aggiungi `--fullscreen` per cattura 16:9 su singolo monitor)*
 
 ---
 
