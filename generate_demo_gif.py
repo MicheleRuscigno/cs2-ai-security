@@ -9,7 +9,6 @@ from ultralytics import YOLO
 
 import benchmark
 import config
-import evaluate_extended
 from src.agent import ProImitationAgent
 from src.attack import AdversarialAntiCheat, generate_hallucination_honeypot
 from src.vision import VisionDetector
@@ -24,16 +23,16 @@ BG_BAR_BGR = (35, 23, 15)
 
 
 def _rank_candidate_indices(total_frames: int) -> List[int]:
-    """Ordina i frame candidati (escludendo frame_idx == 1 per il banner YouTube)."""
+    """Ordina i frame candidati puliti in base a riduzione PGD e successo allucinazione."""
     csv_path = config.DATA_DIR / "step5_extended_results.csv"
     if not csv_path.exists():
-        return list(range(2, total_frames + 1))
+        return list(range(1, total_frames + 1))
 
     scored: List[Tuple[float, int]] = []
     with open(csv_path, mode="r", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             idx = int(row["frame_idx"])
-            if idx == 1 or idx > total_frames:
+            if idx > total_frames:
                 continue
             hal_ok = int(row["halluc_success"])
             hal_conf = float(row["halluc_conf"])
@@ -232,7 +231,7 @@ def _save_gif(items: List[Dict[str, object]], panel_w: int, out_path: Path) -> T
 
 def main() -> None:
     detector = VisionDetector()
-    frames = evaluate_extended.load_or_capture_frames(detector)
+    frames = benchmark.load_eval_frames(detector)
     if not frames:
         print("[GIF] Nessun frame disponibile.")
         return
@@ -261,14 +260,14 @@ def main() -> None:
             continue
 
         # Invisible Randomized Hallucination Honeypot (eps=0.05)
-        low_conf_boxes = clean_dets + evaluate_extended._detect_with_yolo(yolo_s, clean_frame, conf=0.10)
+        low_conf_boxes = clean_dets + benchmark.detect_with_yolo(yolo_s, clean_frame, conf=0.10)
         hal = generate_hallucination_honeypot(
             clean_frame,
             pt_model_n,
             existing_boxes=low_conf_boxes,
-            eps=evaluate_extended.HALLUC_EPS,
-            alpha=evaluate_extended.HALLUC_ALPHA,
-            steps=evaluate_extended.HALLUC_STEPS,
+            eps=config.HALLUC_EPS,
+            alpha=config.HALLUC_ALPHA,
+            steps=config.HALLUC_STEPS,
             seed=5000 + idx,
             detector=detector,
         )
@@ -281,7 +280,7 @@ def main() -> None:
         pgd_frame = benchmark.apply_per_frame_pgd(
             clean_frame,
             pt_model_n,
-            eps=evaluate_extended.PGD_EVASION_EPS,
+            eps=benchmark.EVAL_EPS,
             steps=benchmark.PGD_STEPS,
             img_size=benchmark.PGD_IMG_SIZE,
         )

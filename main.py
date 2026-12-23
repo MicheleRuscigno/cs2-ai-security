@@ -3,20 +3,10 @@ import time
 import cv2
 
 import config
-from src.attack import AdversarialAntiCheat
+from src.attack import AdversarialAntiCheat, generate_hallucination_honeypot
 from src.capture import ScreenCapture
 from src.metrics import MetricsLogger
 from src.vision import VisionDetector
-
-
-def _mode_label(attack_on: bool, honeypot_on: bool) -> str:
-    if attack_on and honeypot_on:
-        return "ATTACK+HONEYPOT"
-    if attack_on:
-        return "ATTACK"
-    if honeypot_on:
-        return "HONEYPOT"
-    return "CLEAN"
 
 
 def main() -> None:
@@ -25,32 +15,24 @@ def main() -> None:
     logger = MetricsLogger()
 
     attack_on = False
-    honeypot_on = False
     epsilon = config.DEFAULT_EPSILON
-    hp_alpha = config.HONEYPOT_ALPHA
     prev_time = time.perf_counter()
     fps = 0.0
 
     with ScreenCapture() as capture:
         print(
-            "[Main] Controlli: [a] Attack PGD+MTD | [h] Honeypot | [u/i o -/+] Epsilon | "
-            "[j/k] Alpha Honeypot | [r] REC CSV | [m] Monitor | [q] Esci"
+            "[Main] Controlli: [a] Attack MTD | [h] Snapshot Honeypot PGD (on-demand, ~1-2s CPU) | "
+            "[u/i o -/+] Epsilon | [r] REC CSV | [m] Monitor | [q] Esci"
         )
         while True:
             clean_frame, source_label = capture.grab()
             frame = clean_frame
-            trap_box = None
 
             if attack_on:
                 frame = anti_cheat.apply_blinding(frame, epsilon)
-            if honeypot_on:
-                frame, trap_box = anti_cheat.apply_honeypot(frame, alpha=hp_alpha)
 
-            psnr_db = anti_cheat.compute_psnr(clean_frame, frame) if (attack_on or honeypot_on) else 99.9
+            psnr_db = anti_cheat.compute_psnr(clean_frame, frame) if attack_on else 99.9
             detections = detector.detect(frame)
-            honeypot_triggered = (
-                anti_cheat.check_honeypot_triggered(detections, trap_box) if honeypot_on else False
-            )
 
             now = time.perf_counter()
             dt = now - prev_time
@@ -59,44 +41,26 @@ def main() -> None:
                 inst_fps = 1.0 / dt
                 fps = inst_fps if fps == 0.0 else (0.85 * fps + 0.15 * inst_fps)
 
-            mode = _mode_label(attack_on, honeypot_on)
-            logger.log(mode, epsilon, detections, honeypot_triggered, fps, psnr_db)
+            mode = "ATTACK" if attack_on else "CLEAN"
+            logger.log(mode, epsilon, detections, False, fps, psnr_db)
 
             annotated = detector.draw(frame, detections, fps, source_label)
 
-            # HUD Anti-Cheat (seconda barra sotto quella base)
             rec_txt = "ON" if logger.is_recording else "OFF"
-            psnr_txt = f"{psnr_db:.1f} dB" if (attack_on or honeypot_on) else "INF"
-            hud2 = f"Mode: {mode} | Eps: {epsilon:.3f} | A: {hp_alpha:.2f} | PSNR: {psnr_txt} | REC: {rec_txt}"
+            psnr_txt = f"{psnr_db:.1f} dB" if attack_on else "INF"
+            hud2 = f"Mode: {mode} | Eps: {epsilon:.3f} | PSNR: {psnr_txt} | REC: {rec_txt} | [h] Honeypot"
             cv2.rectangle(annotated, (8, 42), (760, 70), (0, 0, 0), -1)
-            hud2_color = (0, 165, 255) if attack_on or honeypot_on else (200, 200, 200)
+            hud2_color = (0, 165, 255) if attack_on else (200, 200, 200)
             cv2.putText(
                 annotated,
                 hud2,
                 (14, 62),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.52,
+                0.50,
                 hud2_color,
                 2,
                 cv2.LINE_AA,
             )
-
-            if trap_box is not None:
-                tx1, ty1, tx2, ty2 = trap_box
-                box_col = (0, 0, 255) if honeypot_triggered else (255, 200, 0)
-                cv2.rectangle(annotated, (tx1, ty1), (tx2, ty2), box_col, 1)
-                if honeypot_triggered:
-                    cv2.rectangle(annotated, (8, 74), (360, 106), (0, 0, 200), -1)
-                    cv2.putText(
-                        annotated,
-                        "CHEAT DETECTED (HONEYPOT)!",
-                        (14, 96),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.62,
-                        (255, 255, 255),
-                        2,
-                        cv2.LINE_AA,
-                    )
 
             cv2.imshow(config.DISPLAY_WINDOW_NAME, annotated)
 
@@ -104,15 +68,36 @@ def main() -> None:
             if key == ord("a"):
                 attack_on = not attack_on
             elif key == ord("h"):
-                honeypot_on = not honeypot_on
+                print("[Main] Calcolo snapshot Targeted PGD Hallucination Honeypot su CPU (~1-2s)...")
+                pt_model = anti_cheat._load_pt_model()
+                res = generate_hallucination_honeypot(
+                    clean_frame,
+                    pt_model,
+                    existing_boxes=detections,
+                    eps=config.HALLUC_EPS,
+                    alpha=config.HALLUC_ALPHA,
+                    steps=config.HALLUC_STEPS,
+                    detector=detector,
+                )
+                snap = detector.draw(res["frame"].copy(), res["detections"], fps, "Honeypot Snapshot")
+                x1, y1, x2, y2 = res["roi"]
+                box_col = (0, 0, 255) if res["hallucinated"] else (0, 180, 255)
+                cv2.rectangle(snap, (x1, y1), (x2, y2), box_col, 2)
+                status = (
+                    f"HALLUCINATED (conf={res['max_conf']:.2f})"
+                    if res["hallucinated"]
+                    else "NO HALLUCINATION"
+                )
+                banner = f"{status} | Full PSNR: {res['psnr_db']:.1f} dB | ROI PSNR: {res['roi_psnr_db']:.1f} dB"
+                cv2.rectangle(snap, (8, 42), (760, 72), (0, 0, 180), -1)
+                cv2.putText(snap, banner, (14, 63), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (255, 255, 255), 2, cv2.LINE_AA)
+                print(f"[Main] Honeypot Snapshot -> {banner}. Premi un tasto per tornare al live.")
+                cv2.imshow(config.DISPLAY_WINDOW_NAME, snap)
+                cv2.waitKey(0)
             elif key in (ord("+"), ord("="), ord("i")):
                 epsilon = min(config.EPSILON_MAX, round(epsilon + config.EPSILON_STEP, 4))
             elif key in (ord("-"), ord("_"), ord("u")):
                 epsilon = max(config.EPSILON_MIN, round(epsilon - config.EPSILON_STEP, 4))
-            elif key == ord("k"):
-                hp_alpha = min(config.HONEYPOT_ALPHA_MAX, round(hp_alpha + config.HONEYPOT_ALPHA_STEP, 2))
-            elif key == ord("j"):
-                hp_alpha = max(config.HONEYPOT_ALPHA_MIN, round(hp_alpha - config.HONEYPOT_ALPHA_STEP, 2))
             elif key == ord("r"):
                 logger.toggle()
             elif key == ord("m"):

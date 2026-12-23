@@ -1,3 +1,4 @@
+import argparse
 import csv
 import time
 from typing import Dict, List, Tuple
@@ -6,23 +7,23 @@ import cv2
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import mss
 import numpy as np
 import torch
 from ultralytics import YOLO
 
 import config
-from src.attack import AdversarialAntiCheat
+from src.attack import AdversarialAntiCheat, generate_hallucination_honeypot
 from src.capture import ScreenCapture
 from src.vision import VisionDetector
 
-TARGET_ACTIVE_FRAMES = 25
+TARGET_ACTIVE_FRAMES = 20
 MAX_CAPTURE_ATTEMPTS = 80
 CAPTURE_INTERVAL = 0.25
 EVAL_EPS = 0.025
 PGD_STEPS = 8
 PGD_IMG_SIZE = 416
-HONEYPOT_ALPHAS = (0.30, 0.50)
-WINDOW_NAME = "CS2 Paired Benchmark v2 - [SPAZIO] Cattura 25 frame attivi | [m] Monitor | [q] Esci"
+WINDOW_NAME = "CS2 Paired Benchmark - [SPAZIO] Cattura frame attivi | [m] Monitor | [q] Esci"
 
 
 def _avg_conf(detections: List[Tuple[int, int, int, int, float]]) -> float:
@@ -37,6 +38,26 @@ def _load_pt_model() -> torch.nn.Module:
     return model
 
 
+def detect_with_yolo(
+    yolo_model: YOLO, frame_bgr: np.ndarray, conf: float = config.CONF_THRESHOLD
+) -> List[Tuple[int, int, int, int, float]]:
+    results = yolo_model.predict(
+        source=frame_bgr,
+        imgsz=config.IMG_SIZE,
+        conf=conf,
+        classes=[config.TARGET_CLASS_ID],
+        device="cpu",
+        verbose=False,
+    )
+    dets = []
+    if results and results[0].boxes is not None:
+        xyxy = results[0].boxes.xyxy.cpu().numpy()
+        confs = results[0].boxes.conf.cpu().numpy()
+        for (x1, y1, x2, y2), cf in zip(xyxy, confs):
+            dets.append((int(x1), int(y1), int(x2), int(y2), float(cf)))
+    return dets
+
+
 def apply_per_frame_pgd(
     frame_bgr: np.ndarray,
     pt_model: torch.nn.Module,
@@ -46,7 +67,6 @@ def apply_per_frame_pgd(
 ) -> np.ndarray:
     """Calcola perturbazione PGD su misura sul frame corrente per sopprimere tutti i 'person'."""
     h, w = frame_bgr.shape[:2]
-    # Preserva l'aspect ratio del frame arrotondando a multipli di 32 (allineato a YOLO letterbox)
     scale = img_size / max(h, w)
     tw = max(32, int(round(w * scale / 32.0)) * 32)
     th = max(32, int(round(h * scale / 32.0)) * 32)
@@ -78,52 +98,68 @@ def apply_per_frame_pgd(
     delta_rgb = delta.detach().squeeze(0).permute(1, 2, 0).numpy()
     delta_bgr = delta_rgb[:, :, ::-1]
     delta_full = cv2.resize(delta_bgr, (w, h), interpolation=cv2.INTER_LINEAR) * 255.0
-    perturbed = np.clip(frame_bgr.astype(np.float32) + delta_full, 0.0, 255.0).astype(np.uint8)
-    return perturbed
+    return np.clip(frame_bgr.astype(np.float32) + delta_full, 0.0, 255.0).astype(np.uint8)
+
+
+def capture_fullscreen_headless(detector: VisionDetector, countdown: int = 6) -> List[np.ndarray]:
+    """Cattura silenziosa 16:9 a tutto schermo (960x540) senza finestre OpenCV."""
+    print(f"\n[Capture] Hai {countdown}s per mettere il video a SCHERMO INTERO...")
+    for sec in range(countdown, 0, -1):
+        print(f"  Avvio tra {sec}...")
+        time.sleep(1.0)
+
+    frames: List[np.ndarray] = []
+    attempts = 0
+    with mss.mss() as sct:
+        mon = sct.monitors[1]
+        while len(frames) < TARGET_ACTIVE_FRAMES and attempts < MAX_CAPTURE_ATTEMPTS:
+            raw = np.asarray(sct.grab(mon))
+            full_bgr = np.ascontiguousarray(raw[:, :, :3])
+            frame = cv2.resize(full_bgr, (960, 540), interpolation=cv2.INTER_AREA)
+            attempts += 1
+            if len(detector.detect(frame)) >= 1:
+                frames.append(frame)
+                print(f"  Frame attivi: {len(frames)}/{TARGET_ACTIVE_FRAMES} (tentativo {attempts})")
+            time.sleep(CAPTURE_INTERVAL)
+    return frames
 
 
 def capture_active_frames(detector: VisionDetector) -> List[np.ndarray]:
-    """Fase 1: Cattura smart di 25 frame attivi (almeno 1 target in CLEAN, max 80 tentativi)."""
+    """Cattura interattiva di frame attivi (almeno 1 target in CLEAN)."""
     frames: List[np.ndarray] = []
     capturing = False
     attempts = 0
-    last_capture_t = 0.0
+    last_t = 0.0
 
     with ScreenCapture() as capture:
-        print(
-            f"[Fase 1] Posiziona il video CS2, [m] cambia monitor, [SPAZIO] avvia cattura "
-            f"di {TARGET_ACTIVE_FRAMES} frame attivi (max {MAX_CAPTURE_ATTEMPTS} tentativi)."
-        )
+        print("[Capture] [m] cambia monitor, [SPAZIO] avvia cattura, [q] esci.")
         while True:
             frame, source_label = capture.grab()
             now = time.perf_counter()
 
-            if capturing and (now - last_capture_t) >= CAPTURE_INTERVAL:
-                last_capture_t = now
+            if capturing and (now - last_t) >= CAPTURE_INTERVAL:
+                last_t = now
                 attempts += 1
-                dets = detector.detect(frame)
-                if len(dets) >= 1:
+                if len(detector.detect(frame)) >= 1:
                     frames.append(frame.copy())
                 if len(frames) >= TARGET_ACTIVE_FRAMES or attempts >= MAX_CAPTURE_ATTEMPTS:
                     break
 
             preview = frame.copy()
             cv2.rectangle(preview, (8, 8), (680, 42), (0, 0, 0), -1)
-            if capturing:
-                hud = f"Frame attivi: {len(frames)}/{TARGET_ACTIVE_FRAMES} (tentativi: {attempts}/{MAX_CAPTURE_ATTEMPTS}) | {source_label}"
-                color = (0, 220, 255)
-            else:
-                hud = f"Pronto ({source_label}) | [SPAZIO] Cattura {TARGET_ACTIVE_FRAMES} frame attivi | [m] Monitor"
-                color = (0, 255, 120)
-            cv2.putText(preview, hud, (14, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.54, color, 2, cv2.LINE_AA)
+            hud = (
+                f"Frame attivi: {len(frames)}/{TARGET_ACTIVE_FRAMES} ({attempts}/{MAX_CAPTURE_ATTEMPTS}) | {source_label}"
+                if capturing
+                else f"Pronto ({source_label}) | [SPAZIO] Cattura | [m] Monitor"
+            )
+            cv2.putText(preview, hud, (14, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.54, (0, 220, 255), 2, cv2.LINE_AA)
             cv2.imshow(WINDOW_NAME, preview)
 
             key = cv2.waitKey(1) & 0xFF
             if key == ord(" ") and not capturing:
                 capturing = True
                 attempts = 0
-                last_capture_t = 0.0
-                print(f"[Fase 1] Cattura smart avviata (obiettivo: {TARGET_ACTIVE_FRAMES} frame attivi)...")
+                last_t = 0.0
             elif key == ord("m") and not capturing:
                 capture.next_monitor()
             elif key == ord(config.QUIT_KEY):
@@ -134,51 +170,76 @@ def capture_active_frames(detector: VisionDetector) -> List[np.ndarray]:
                 break
 
     cv2.destroyAllWindows()
-    print(f"[Fase 1] Completata: {len(frames)} frame attivi raccolti su {attempts} tentativi.")
+    return frames
+
+
+def load_eval_frames(
+    detector: VisionDetector, fullscreen: bool = False, recapture: bool = False
+) -> List[np.ndarray]:
+    """Carica il dataset unificato di frame 16:9 puliti da data/frames/ (con fallback cattura)."""
+    if not fullscreen and not recapture and config.EVAL_FRAMES_DIR.exists():
+        saved = sorted(config.EVAL_FRAMES_DIR.glob("frame_*.png"))
+        if saved:
+            frames = [cv2.imread(str(p)) for p in saved]
+            frames = [f for f in frames if f is not None]
+            if frames:
+                print(f"[Dataset] Caricati {len(frames)} frame attivi unificati da {config.EVAL_FRAMES_DIR}")
+                return frames
+
+    frames = capture_fullscreen_headless(detector) if fullscreen else capture_active_frames(detector)
+    if frames:
+        config.EVAL_FRAMES_DIR.mkdir(parents=True, exist_ok=True)
+        for old in config.EVAL_FRAMES_DIR.glob("frame_*.png"):
+            old.unlink(missing_ok=True)
+        for i, fr in enumerate(frames, 1):
+            cv2.imwrite(str(config.EVAL_FRAMES_DIR / f"frame_{i:02d}.png"), fr)
+        print(f"[Dataset] Salvati {len(frames)} frame in {config.EVAL_FRAMES_DIR}")
     return frames
 
 
 def run_paired_evaluation(
     frames: List[np.ndarray], detector: VisionDetector
-) -> List[Dict[str, float]]:
-    """Fase 2: Valutazione Paired A/B: CLEAN vs Cached MTD vs True Per-Frame PGD vs Honeypot."""
+) -> List[Dict[str, object]]:
+    """Sezione 1: CLEAN vs Cached MTD vs Per-Frame PGD vs Invisible Randomized Honeypot."""
     anti_cheat = AdversarialAntiCheat()
     pt_model = _load_pt_model()
+    yolo_s = YOLO(str(config.MODELS_DIR / "yolov8s.pt"))
 
     if anti_cheat.mtd_pool is None:
         anti_cheat.compute_mtd_pool(frames[0], save=True)
-    if anti_cheat.honeypot_patch is None:
-        anti_cheat.apply_honeypot(frames[0], alpha=HONEYPOT_ALPHAS[0])
 
-    records: List[Dict[str, float]] = []
+    records: List[Dict[str, object]] = []
+    seen_rois = set()
     total = len(frames)
     t_start = time.perf_counter()
-    print(f"\n[Fase 2] Valutazione Paired A/B su {total} frame attivi (eps={EVAL_EPS:.3f}, PGD {PGD_STEPS} step)...")
+    print(f"\n[Section 1] Valutazione Paired A/B su {total} frame unificati...")
 
     for idx, clean_frame in enumerate(frames, 1):
-        # A) CLEAN
         clean_dets = detector.detect(clean_frame)
 
-        # B) CACHED MTD (eps=0.025)
+        # Cached MTD (eps=0.025)
         mtd_frame = anti_cheat.apply_blinding(clean_frame, EVAL_EPS)
         mtd_dets = detector.detect(mtd_frame)
         mtd_psnr = anti_cheat.compute_psnr(clean_frame, mtd_frame)
 
-        # C) TRUE PER-FRAME PGD (eps=0.025, 8 step @ 416)
+        # Per-Frame PGD Evasion (eps=0.025, 8 step @ 416)
         pgd_frame = apply_per_frame_pgd(clean_frame, pt_model, eps=EVAL_EPS, steps=PGD_STEPS, img_size=PGD_IMG_SIZE)
         pgd_dets = detector.detect(pgd_frame)
         pgd_psnr = anti_cheat.compute_psnr(clean_frame, pgd_frame)
 
-        # D) HONEYPOT (alpha=0.30 vs alpha=0.50)
-        hp30_frame, box30 = anti_cheat.apply_honeypot(clean_frame, alpha=HONEYPOT_ALPHAS[0])
-        hp30_dets = detector.detect(hp30_frame)
-        hp30_trig = int(anti_cheat.check_honeypot_triggered(hp30_dets, box30))
-        hp30_psnr = anti_cheat.compute_psnr(clean_frame, hp30_frame)
-
-        hp50_frame, box50 = anti_cheat.apply_honeypot(clean_frame, alpha=HONEYPOT_ALPHAS[1])
-        hp50_dets = detector.detect(hp50_frame)
-        hp50_trig = int(anti_cheat.check_honeypot_triggered(hp50_dets, box50))
-        hp50_psnr = anti_cheat.compute_psnr(clean_frame, hp50_frame)
+        # Invisible Randomized Honeypot (Targeted PGD Hallucination, eps=0.05)
+        low_conf_boxes = clean_dets + detect_with_yolo(yolo_s, clean_frame, conf=0.10)
+        hal = generate_hallucination_honeypot(
+            clean_frame,
+            pt_model,
+            existing_boxes=low_conf_boxes,
+            eps=config.HALLUC_EPS,
+            alpha=config.HALLUC_ALPHA,
+            steps=config.HALLUC_STEPS,
+            seed=5000 + idx,
+            detector=detector,
+        )
+        seen_rois.add(hal["roi"])
 
         records.append({
             "frame_idx": idx,
@@ -190,21 +251,20 @@ def run_paired_evaluation(
             "pgd_targets": len(pgd_dets),
             "pgd_conf": _avg_conf(pgd_dets),
             "pgd_psnr": pgd_psnr,
-            "hp30_triggered": hp30_trig,
-            "hp30_psnr": hp30_psnr,
-            "hp50_triggered": hp50_trig,
-            "hp50_psnr": hp50_psnr,
+            "halluc_roi": f"{hal['roi'][0]}:{hal['roi'][1]}:{hal['roi'][2]}:{hal['roi'][3]}",
+            "halluc_success": int(hal["hallucinated"]),
+            "halluc_conf": float(hal["max_conf"]),
+            "halluc_full_psnr": float(hal["psnr_db"]),
+            "halluc_roi_psnr": float(hal["roi_psnr_db"]),
         })
 
-        if idx % 5 == 0 or idx == total:
-            elapsed = time.perf_counter() - t_start
-            print(f"[Fase 2]   -> {idx}/{total} frame completati ({elapsed:.1f}s)")
+        if idx % 4 == 0 or idx == total:
+            print(f"[Section 1]   -> {idx}/{total} frame completati ({time.perf_counter() - t_start:.1f}s)")
 
     return records
 
 
-def save_csv_and_plot(records: List[Dict[str, float]]) -> None:
-    """Fase 3: Tabella console, CSV paired_benchmark_v2.csv e grafico scientific_report_v2.png."""
+def save_csv_and_plot(records: List[Dict[str, object]]) -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     csv_path = config.DATA_DIR / "paired_benchmark_v2.csv"
 
@@ -214,6 +274,8 @@ def save_csv_and_plot(records: List[Dict[str, float]]) -> None:
         for r in records:
             writer.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in r.items()})
 
+    n = len(records)
+    unique_rois = len({r["halluc_roi"] for r in records})
     clean_tgt = float(np.mean([r["clean_targets"] for r in records]))
     clean_conf = float(np.mean([r["clean_conf"] for r in records]))
 
@@ -227,35 +289,38 @@ def save_csv_and_plot(records: List[Dict[str, float]]) -> None:
     pgd_psnr = float(np.mean([r["pgd_psnr"] for r in records]))
     pgd_drop = 100.0 * (clean_tgt - pgd_tgt) / clean_tgt if clean_tgt > 0 else 0.0
 
-    hp30_rate = 100.0 * float(np.mean([r["hp30_triggered"] for r in records]))
-    hp30_psnr = float(np.mean([r["hp30_psnr"] for r in records]))
-    hp50_rate = 100.0 * float(np.mean([r["hp50_triggered"] for r in records]))
-    hp50_psnr = float(np.mean([r["hp50_psnr"] for r in records]))
+    hal_rate = 100.0 * float(np.mean([r["halluc_success"] for r in records]))
+    hal_full_psnr = float(np.mean([r["halluc_full_psnr"] for r in records]))
+    hal_roi_psnr = float(np.mean([r["halluc_roi_psnr"] for r in records]))
 
-    # --- Grafico 3 pannelli (dark theme portfolio) ---
-    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.9), facecolor="#111827")
+    # Grafico 3 pannelli (tema scuro pulito, zero sovrapposizioni)
+    fig, axes = plt.subplots(1, 3, figsize=(15.8, 5.4), facecolor="#111827")
     fig.suptitle(
-        f"CS2 Adversarial Anti-Cheat v2 — Cached MTD vs True Per-Frame PGD ({len(records)} frame attivi, eps={EVAL_EPS:.3f})",
+        f"Section 1: PGD Blinding & Invisible Randomized Honeypot ({n} Unified Active Frames)",
         color="white",
-        fontsize=12.5,
+        fontsize=12.8,
         fontweight="bold",
     )
 
     # Pannello 1: Blinding Effectiveness (Target / Frame)
     ax1 = axes[0]
     ax1.set_facecolor("#1f2937")
-    p1_labels = ["CLEAN", "Cached MTD\n(0.025)", "Per-Frame PGD\n(0.025)"]
     p1_vals = [clean_tgt, mtd_tgt, pgd_tgt]
     p1_drops = [None, mtd_drop, pgd_drop]
-    bars1 = ax1.bar(p1_labels, p1_vals, color=["#22c55e", "#f59e0b", "#ef4444"], width=0.52)
-    ax1.set_title("Blinding Effectiveness (Target / Frame)", color="white")
+    bars1 = ax1.bar(
+        ["CLEAN", "Cached MTD\n(eps=0.025)", "Per-Frame PGD\n(eps=0.025)"],
+        p1_vals,
+        color=["#22c55e", "#f59e0b", "#ef4444"],
+        width=0.52,
+    )
+    ax1.set_title("Blinding Effectiveness (Targets / Frame)", color="white")
     ax1.set_ylim(0, max(1.0, max(p1_vals) * 1.35))
     ax1.tick_params(colors="white", labelsize=9)
     for b, v, d in zip(bars1, p1_vals, p1_drops):
-        txt = f"{v:.2f}" if d is None else f"{v:.2f}\n({-d:+.0f}%)"
-        ax1.text(b.get_x() + b.get_width() / 2, v + max(0.04, max(p1_vals) * 0.03), txt, ha="center", color="white", fontsize=9, fontweight="bold")
+        txt = f"{v:.2f}" if d is None else f"{v:.2f}\n({-d:+.1f}%)"
+        ax1.text(b.get_x() + b.get_width() / 2, v + max(0.06, max(p1_vals) * 0.03), txt, ha="center", color="white", fontsize=8.8, fontweight="bold")
 
-    # Pannello 2: Stealth vs Efficacia (Cached MTD vs Per-Frame PGD a eps=0.025)
+    # Pannello 2: Stealth vs Efficacia (Cached MTD vs Per-Frame PGD)
     ax2 = axes[1]
     ax2.set_facecolor("#1f2937")
     x = np.arange(2)
@@ -263,73 +328,96 @@ def save_csv_and_plot(records: List[Dict[str, float]]) -> None:
     drops = [mtd_drop, pgd_drop]
     psnrs = [mtd_psnr, pgd_psnr]
 
-    b_drop = ax2.bar(x - w_bar / 2, drops, width=w_bar, color="#ef4444", label="Blinding Drop Rate (%)")
-    ax2.set_title(f"Stealth vs Efficacia (eps={EVAL_EPS:.3f})", color="white")
+    b_drop = ax2.bar(x - w_bar / 2, drops, width=w_bar, color="#ef4444", label="Detection Drop (%)")
+    ax2.set_title(f"Stealth vs. Effectiveness (eps={EVAL_EPS:.3f})", color="white")
     ax2.set_xticks(x)
     ax2.set_xticklabels(["Cached MTD", "Per-Frame PGD"], color="white")
-    ax2.set_ylabel("Blinding Drop Rate (%)", color="#ef4444")
-    ax2.set_ylim(min(0.0, min(drops) - 5), max(110.0, max(drops) + 18))
+    ax2.set_ylabel("Detection Drop (%)", color="#ef4444")
+    ax2.set_ylim(min(0.0, min(drops) - 5), max(112.0, max(drops) + 20))
     ax2.tick_params(axis="y", colors="#ef4444")
     for b, v in zip(b_drop, drops):
-        ax2.text(b.get_x() + b.get_width() / 2, max(2.0, v + 2.5), f"{v:.1f}%", ha="center", color="white", fontsize=8.5, fontweight="bold")
+        ax2.text(b.get_x() + b.get_width() / 2, max(2.0, v + 2.5), f"{v:.1f}%", ha="center", color="white", fontsize=8.6, fontweight="bold")
 
     ax2_r = ax2.twinx()
-    b_psnr = ax2_r.bar(x + w_bar / 2, psnrs, width=w_bar, color="#38bdf8", label="PSNR Medio (dB)")
-    l_thr = ax2_r.axhline(32.0, color="#22c55e", linestyle="--", linewidth=1.7, label="Soglia Impercettibilita (32 dB)")
-    ax2_r.set_ylabel("PSNR Medio (dB)", color="#38bdf8")
-    ax2_r.set_ylim(0, max(52.0, max(psnrs) + 8.0))
+    b_psnr = ax2_r.bar(x + w_bar / 2, psnrs, width=w_bar, color="#38bdf8", label="Mean PSNR (dB)")
+    ax2_r.axhline(32.0, color="#22c55e", linestyle="--", linewidth=1.6, label="Imperceptibility (32 dB)")
+    ax2_r.set_ylabel("Mean PSNR (dB)", color="#38bdf8")
+    ax2_r.set_ylim(0, max(54.0, max(psnrs) + 10.0))
     ax2_r.tick_params(axis="y", colors="#38bdf8")
     for spine in ax2_r.spines.values():
         spine.set_color("#4b5563")
     for b, v in zip(b_psnr, psnrs):
-        ax2_r.text(b.get_x() + b.get_width() / 2, v + 1.0, f"{v:.1f}dB", ha="center", color="white", fontsize=8.5, fontweight="bold")
+        ax2_r.text(b.get_x() + b.get_width() / 2, v + 1.2, f"{v:.1f}dB", ha="center", color="white", fontsize=8.6, fontweight="bold")
 
     h1, lb1 = ax2.get_legend_handles_labels()
     h2, lb2 = ax2_r.get_legend_handles_labels()
-    ax2.legend(h1 + h2, lb1 + lb2, facecolor="#111827", edgecolor="#4b5563", labelcolor="white", fontsize=7.6, loc="upper right")
+    ax2.legend(
+        h1 + h2, lb1 + lb2, facecolor="#111827", edgecolor="#4b5563", labelcolor="white",
+        fontsize=7.8, loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2,
+    )
 
-    # Pannello 3: Honeypot Trigger Rate (%) alpha=0.30 vs alpha=0.50
+    # Pannello 3: Invisible Randomized Honeypot (Success Rate + Full/ROI PSNR)
     ax3 = axes[2]
     ax3.set_facecolor("#1f2937")
-    hp_labels = [f"alpha={HONEYPOT_ALPHAS[0]:.2f}", f"alpha={HONEYPOT_ALPHAS[1]:.2f}"]
-    hp_vals = [hp30_rate, hp50_rate]
-    bars3 = ax3.bar(hp_labels, hp_vals, color=["#f59e0b", "#fb923c"], width=0.48)
-    ax3.set_title("Honeypot Trigger Rate (%)", color="white")
-    ax3.set_ylim(0, 115)
-    ax3.tick_params(colors="white")
-    for b, v in zip(bars3, hp_vals):
-        ax3.text(b.get_x() + b.get_width() / 2, v + 3, f"{v:.1f}%", ha="center", color="white", fontsize=10, fontweight="bold")
+    b_hal = ax3.bar([0], [hal_rate], width=0.38, color="#f59e0b", label="Hallucination Rate (%)")
+    ax3.set_title(f"Invisible Honeypot (eps={config.HALLUC_EPS:.2f}, {unique_rois}/{n} Unique)", color="white")
+    ax3.set_xticks([0, 1, 2])
+    ax3.set_xticklabels(["Success\nRate", "Full\nPSNR", "ROI\nPSNR"], color="white", fontsize=8.8)
+    ax3.set_ylabel("Success Rate (%)", color="#f59e0b")
+    ax3.set_ylim(0, 118)
+    ax3.tick_params(axis="y", colors="#f59e0b")
+    ax3.text(0, hal_rate + 3.0, f"{hal_rate:.1f}%", ha="center", color="white", fontsize=9.0, fontweight="bold")
+
+    ax3_r = ax3.twinx()
+    ax3_r.bar([1, 2], [hal_full_psnr, hal_roi_psnr], width=0.38, color=["#38bdf8", "#818cf8"], label="PSNR (dB)")
+    ax3_r.axhline(32.0, color="#22c55e", linestyle="--", linewidth=1.6, label="Imperceptibility (32 dB)")
+    ax3_r.set_ylabel("PSNR (dB)", color="#38bdf8")
+    ax3_r.set_ylim(0, max(62.0, hal_full_psnr + 10.0))
+    ax3_r.tick_params(axis="y", colors="#38bdf8")
+    for spine in ax3_r.spines.values():
+        spine.set_color("#4b5563")
+    ax3_r.text(1, hal_full_psnr + 1.4, f"{hal_full_psnr:.1f}dB", ha="center", color="white", fontsize=8.6, fontweight="bold")
+    ax3_r.text(2, hal_roi_psnr + 1.4, f"{hal_roi_psnr:.1f}dB", ha="center", color="white", fontsize=8.6, fontweight="bold")
+
+    h3, lb3 = ax3.get_legend_handles_labels()
+    h4, lb4 = ax3_r.get_legend_handles_labels()
+    ax3.legend(
+        h3 + h4, lb3 + lb4, facecolor="#111827", edgecolor="#4b5563", labelcolor="white",
+        fontsize=7.8, loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=2,
+    )
 
     for a in axes:
         for spine in a.spines.values():
             spine.set_color("#4b5563")
 
-    plt.tight_layout()
+    plt.tight_layout(rect=[0, 0.10, 1, 0.93])
     report_path = config.DATA_DIR / "scientific_report_v2.png"
     plt.savefig(report_path, dpi=150, facecolor=fig.get_facecolor())
     plt.close(fig)
 
-    # --- Tabella riassuntiva in console ---
-    print("\n================ PAIRED A/B BENCHMARK v2 SUMMARY ================")
-    print(f"Frame attivi valutati: {len(records)}")
-    print(f"{'Modalita':<20} | {'Target/Frm':>10} | {'Conf Media':>10} | {'Drop/Trig':>10} | {'PSNR (dB)':>9}")
-    print("-" * 72)
-    print(f"{'CLEAN':<20} | {clean_tgt:>10.2f} | {clean_conf:>10.3f} | {'--':>10} | {'INF':>9}")
-    print(f"{'CACHED MTD 0.025':<20} | {mtd_tgt:>10.2f} | {mtd_conf:>10.3f} | {mtd_drop:>9.1f}% | {mtd_psnr:>9.2f}")
-    print(f"{'PER-FRAME PGD 0.025':<20} | {pgd_tgt:>10.2f} | {pgd_conf:>10.3f} | {pgd_drop:>9.1f}% | {pgd_psnr:>9.2f}")
-    print(f"{'HONEYPOT 0.30':<20} | {'--':>10} | {'--':>10} | {hp30_rate:>9.1f}% | {hp30_psnr:>9.2f}")
-    print(f"{'HONEYPOT 0.50':<20} | {'--':>10} | {'--':>10} | {hp50_rate:>9.1f}% | {hp50_psnr:>9.2f}")
-    print("-" * 72)
-    print(f"CSV salvato in:     {csv_path}")
-    print(f"Grafico salvato in: {report_path}")
-    print("=================================================================\n")
+    print("\n================ SECTION 1: PAIRED A/B SUMMARY ================")
+    print(f"Frame attivi unificati: {n} | ROI uniche: {unique_rois}/{n} ({100.0 * unique_rois / n:.0f}%)")
+    print(f"{'Modalita':<24} | {'Target/Frm':>10} | {'Conf Media':>10} | {'Drop/Succ':>10} | {'PSNR (dB)':>14}")
+    print("-" * 80)
+    print(f"{'CLEAN':<24} | {clean_tgt:>10.2f} | {clean_conf:>10.3f} | {'--':>10} | {'INF':>14}")
+    print(f"{'CACHED MTD (0.025)':<24} | {mtd_tgt:>10.2f} | {mtd_conf:>10.3f} | {-mtd_drop:>9.1f}% | {mtd_psnr:>14.2f}")
+    print(f"{'PER-FRAME PGD (0.025)':<24} | {pgd_tgt:>10.2f} | {pgd_conf:>10.3f} | {-pgd_drop:>9.1f}% | {pgd_psnr:>14.2f}")
+    print(f"{'INVISIBLE HONEYPOT':<24} | {'--':>10} | {'--':>10} | {hal_rate:>9.1f}% | {f'{hal_full_psnr:.1f}/{hal_roi_psnr:.1f}':>14}")
+    print("-" * 80)
+    print(f"CSV: {csv_path} | Report: {report_path}")
+    print("===============================================================\n")
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Section 1 Paired A/B Benchmark")
+    parser.add_argument("--fullscreen", action="store_true")
+    parser.add_argument("--recapture", action="store_true")
+    args = parser.parse_args()
+
     detector = VisionDetector()
-    frames = capture_active_frames(detector)
+    frames = load_eval_frames(detector, fullscreen=args.fullscreen, recapture=args.recapture)
     if not frames:
-        print("[Benchmark] Nessun frame attivo catturato.")
+        print("[Benchmark] Nessun frame attivo disponibile.")
         return
     records = run_paired_evaluation(frames, detector)
     save_csv_and_plot(records)
