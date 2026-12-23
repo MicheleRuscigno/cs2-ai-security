@@ -4,6 +4,9 @@
 
 Sistema modulare end-to-end di **Computer Vision**, **Adversarial Machine Learning** e **Pro-Player Imitation Learning** progettato per studiare attacchi e difese contro vision-based aimbot su Counter-Strike 2 (solo cattura schermo su video POV YouTube e sessioni offline locali contro bot, nessuna lettura/modifica della memoria di gioco).
 
+![CS2 Adversarial Anti-Cheat Showcase](data/demo_showcase.gif)
+*Confronto split-screen su CS2 Aim Botz: Vision Cheat pulito (sinistra) vs. accecamento PGD per-frame (centro) vs. Honeypot a allucinazione invisibile randomizzata (destra).*
+
 ## In Breve (Spiegazione Non Tecnica)
 
 - **Il Problema:** I trucchi moderni nei videogiochi competitivi non modificano più la memoria del gioco; usano l'intelligenza artificiale per limitarsi a "guardare" lo schermo come farebbe un essere umano e mirare in automatico, risultando quasi invisibili agli anti-cheat tradizionali.
@@ -118,6 +121,7 @@ cs2-ai-security/
 ├── evaluate_agent.py                          # Valutazione End-to-End (Step 3: YOLO -> Pro IL Agent)
 ├── evaluate_defense.py                        # Benchmark Arms Race (Step 4: Feature Squeezing vs PGD & Honeypot)
 ├── evaluate_extended.py                       # Benchmark Esteso (Step 5: Hallucination, Cheat Suite, Black-Box)
+├── generate_demo_gif.py                       # Generatore riproducibile della GIF split-screen (data/demo_showcase.gif)
 ├── generate_report.py                         # Generatore grafici da sessioni CSV live
 ├── notebooks/
 │   └── step3_imitation_learning_colab.ipynb   # Training Behavioral Cloning su Colab GPU T4 -> ONNX
