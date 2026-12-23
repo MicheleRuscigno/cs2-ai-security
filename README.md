@@ -112,7 +112,7 @@ Two targeted experiments on the **16 unified frames** evaluate the boundary of n
 ## Production Architecture Insights
 
 1. **GPU-Side Blinding via Dynamic Shaders:** The contrast between cached generic MTD (`+3.2%`, ineffective) and adaptive per-frame PGD (`-59.7%` at `38.24 dB`) confirms that perturbations must align with target geometry. In a real game engine, this belongs on the GPU via **dynamic pixel shaders applied directly to enemy player skins/textures**, running at 144+ FPS with negligible latency.
-2. **BPDA+EoT Server-Rotated Hallucinations:** As validated in Section 3 (`87.5%` survival after `JPEG q=65 + Median 3x3`), invisible randomized wall hallucinations should combine **server-side per-match seed rotation** (preventing static-template retraining) with **BPDA+EoT optimization** (resisting client-side input filtering).
+2. **BPDA+EoT Server-Rotated Hallucinations:** As validated in Section 3 (`56.2%` survival and `56.2%` Agent Baited after `JPEG q=65 + Median 3x3`, with `8/9` successes `>= 32 dB` ROI PSNR), invisible randomized wall hallucinations should combine **server-side per-match seed rotation** (preventing static-template retraining) with **Luminance-Only BPDA+EoT optimization** (resisting client-side input filtering). To eliminate even the faint mid-frequency trace on flat surfaces in production, combine **texture masking** (placing ROIs on textured geometry rather than flat walls) with **brief temporal exposure** (1-2 frames at 144 Hz).
 
 ---
 
@@ -140,6 +140,12 @@ cs2-ai-security/
 ├── evaluate_extended.py                       # Section 4: AI vs. Non-AI Colorbot & Black-Box Transferability
 ├── generate_demo_gif.py                       # Split-screen showcase GIF generator (data/demo_showcase.gif)
 ├── generate_report.py                         # Plot generator for live CSV recording sessions
+├── docs/                                      # Standalone client-side web demo (ONNX Runtime Web / GitHub Pages)
+│   ├── index.html                             # Static web interface (zero build dependencies)
+│   ├── style.css                              # Dark slate/navy technical theme
+│   ├── app.js                                 # Live browser inference (YOLOv8n/s, CS2ProAimNet, Feature Squeezing, Colorbot HSV)
+│   ├── models/                                # Browser ONNX models (yolov8n.onnx, yolov8s.onnx, cs2_il_agent.onnx)
+│   └── assets/                                # Precomputed lossless PNG frames and manifest.json
 ├── notebooks/
 │   └── step3_imitation_learning_colab.ipynb   # Behavioral Cloning training on Colab T4 GPU -> ONNX
 ├── src/
@@ -167,6 +173,7 @@ py -3.11 -m venv .venv
 - **Section 3 — Arms Race & Feature Squeezing:** `.\.venv\Scripts\python.exe evaluate_defense.py`
 - **Section 4 — AI vs. Non-AI Colorbot & Black-Box:** `.\.venv\Scripts\python.exe evaluate_extended.py`
 - **Regenerate Showcase GIF:** `.\.venv\Scripts\python.exe generate_demo_gif.py`
+- **Launch Local Web Demo (GitHub Pages preview):** `.\.venv\Scripts\python.exe -m http.server 8000 --directory docs` *(open `http://localhost:8000`)*
 
 ---
 

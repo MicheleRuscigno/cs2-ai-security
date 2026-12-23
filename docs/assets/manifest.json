@@ -1,0 +1,126 @@
+{
+  "default_frame_id": "frame_07",
+  "frames": [
+    {
+      "id": "frame_07",
+      "label": "Frame 7 (Clean Wall \u2014 Default Showcase)",
+      "width": 960,
+      "height": 540,
+      "roi": [
+        641,
+        242,
+        733,
+        385
+      ],
+      "files": {
+        "clean": "frame_07_clean.png",
+        "pgd": "frame_07_pgd.png",
+        "hp_standard": "frame_07_hp_standard.png",
+        "hp_bpda": "frame_07_hp_bpda.png"
+      }
+    },
+    {
+      "id": "frame_06",
+      "label": "Frame 6 (Wide Aim Botz Lineup)",
+      "width": 960,
+      "height": 540,
+      "roi": [
+        225,
+        201,
+        337,
+        328
+      ],
+      "files": {
+        "clean": "frame_06_clean.png",
+        "pgd": "frame_06_pgd.png",
+        "hp_standard": "frame_06_hp_standard.png",
+        "hp_bpda": "frame_06_hp_bpda.png"
+      }
+    },
+    {
+      "id": "frame_09",
+      "label": "Frame 9 (Clustered Targets)",
+      "width": 960,
+      "height": 540,
+      "roi": [
+        585,
+        192,
+        686,
+        315
+      ],
+      "files": {
+        "clean": "frame_09_clean.png",
+        "pgd": "frame_09_pgd.png",
+        "hp_standard": "frame_09_hp_standard.png",
+        "hp_bpda": "frame_09_hp_bpda.png"
+      }
+    },
+    {
+      "id": "frame_14",
+      "label": "Frame 14 (Close + Far Bots)",
+      "width": 960,
+      "height": 540,
+      "roi": [
+        592,
+        282,
+        699,
+        388
+      ],
+      "files": {
+        "clean": "frame_14_clean.png",
+        "pgd": "frame_14_pgd.png",
+        "hp_standard": "frame_14_hp_standard.png",
+        "hp_bpda": "frame_14_hp_bpda.png"
+      }
+    },
+    {
+      "id": "frame_02",
+      "label": "Frame 2 (Multi-Bot Midrange)",
+      "width": 960,
+      "height": 540,
+      "roi": [
+        544,
+        166,
+        626,
+        277
+      ],
+      "files": {
+        "clean": "frame_02_clean.png",
+        "pgd": "frame_02_pgd.png",
+        "hp_standard": "frame_02_hp_standard.png",
+        "hp_bpda": "frame_02_hp_bpda.png"
+      }
+    },
+    {
+      "id": "frame_11",
+      "label": "Frame 11 (Open Arena View)",
+      "width": 960,
+      "height": 540,
+      "roi": [
+        558,
+        149,
+        644,
+        276
+      ],
+      "files": {
+        "clean": "frame_11_clean.png",
+        "pgd": "frame_11_pgd.png",
+        "hp_standard": "frame_11_hp_standard.png",
+        "hp_bpda": "frame_11_hp_bpda.png"
+      }
+    }
+  ],
+  "colorbot": {
+    "lower_hsv": [
+      13,
+      35,
+      21
+    ],
+    "upper_hsv": [
+      36,
+      169,
+      188
+    ],
+    "ratio_threshold": 0.28
+  }
+}

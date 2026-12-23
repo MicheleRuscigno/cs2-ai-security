@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CS2 Adversarial Anti-Cheat — Live Client-Side ONNX Demo</title>
+  <link rel="stylesheet" href="./style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+</head>
+<body>
+  <header class="top-header">
+    <div class="header-inner">
+      <div>
+        <h1>CS2 Adversarial Anti-Cheat — Interactive Client-Side Demo</h1>
+        <p class="subtitle">
+          100% browser-side inference via ONNX Runtime Web (YOLOv8n / YOLOv8s + CS2ProAimNet + Live Feature Squeezing + Non-AI Colorbot HSV)
+        </p>
+      </div>
+      <div class="status-pill" id="global-status">Initializing runtime...</div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel controls-panel">
+      <h2>Experiment Controls</h2>
+
+      <div class="control-group">
+        <label class="group-label" for="frame-select">1. Sample CS2 Aim Botz Frame</label>
+        <select id="frame-select" class="select-input"></select>
+      </div>
+
+      <div class="control-group">
+        <span class="group-label">2. Anti-Cheat Defense Mode</span>
+        <label class="radio-item">
+          <input type="radio" name="attack-mode" value="clean" />
+          <span>Clean (No Anti-Cheat)</span>
+        </label>
+        <label class="radio-item">
+          <input type="radio" name="attack-mode" value="pgd" />
+          <span>Per-Frame PGD Evasion (eps=0.025)</span>
+        </label>
+        <label class="radio-item">
+          <input type="radio" name="attack-mode" value="hp_standard" />
+          <span>Standard Invisible Honeypot (eps=0.05)</span>
+        </label>
+        <label class="radio-item">
+          <input type="radio" name="attack-mode" value="hp_bpda" checked />
+          <span>Luminance-Only BPDA+EoT Honeypot (eps=0.05)</span>
+        </label>
+      </div>
+
+      <div class="control-group">
+        <span class="group-label">3. Attacker Defense (Live Feature Squeezing)</span>
+        <label class="check-item">
+          <input type="checkbox" id="defense-enable" checked />
+          <span>Enable Feature Squeezing</span>
+        </label>
+        <div class="slider-row" id="jpeg-row">
+          <div class="slider-header">
+            <label for="jpeg-quality">JPEG Quality</label>
+            <span id="jpeg-quality-val" class="mono">65</span>
+          </div>
+          <input type="range" id="jpeg-quality" min="30" max="95" step="5" value="65" />
+        </div>
+        <label class="check-item" id="median-row">
+          <input type="checkbox" id="defense-median" checked />
+          <span>Median Filter 3x3 (live pixel pass)</span>
+        </label>
+      </div>
+
+      <div class="control-group">
+        <span class="group-label">4. Cheat Vision Model</span>
+        <label class="radio-item">
+          <input type="radio" name="vision-model" value="yolov8n" checked />
+          <span>YOLOv8n (White-Box)</span>
+        </label>
+        <label class="radio-item">
+          <input type="radio" name="vision-model" value="yolov8s" />
+          <span>YOLOv8s (Black-Box Unknown Model — Lazy Load)</span>
+        </label>
+        <div id="model-load-note" class="hint-text">YOLOv8n loaded at startup (~12 MB).</div>
+      </div>
+
+      <div class="control-group">
+        <span class="group-label">5. Visual Inspection</span>
+        <label class="check-item">
+          <input type="checkbox" id="show-roi" checked />
+          <span>Show ROI Outline</span>
+        </label>
+        <label class="check-item">
+          <input type="checkbox" id="show-zoom" checked />
+          <span>Show ROI Zoom 2x (Clean vs. Perturbed)</span>
+        </label>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <div class="panel canvas-panel">
+        <div class="canvas-header">
+          <span id="canvas-title">Cheat Vision Feed (Live Browser Inference)</span>
+          <div class="badges">
+            <span class="badge" id="badge-mode">Mode: --</span>
+            <span class="badge" id="badge-latency">Latency: -- ms</span>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="main-canvas" width="960" height="540"></canvas>
+        </div>
+      </div>
+
+      <div class="panel zoom-panel" id="zoom-section">
+        <div class="zoom-header">
+          <span>Stealth Inspection — ROI Zoom 2x (Pre-Squeezing Perturbation)</span>
+          <span class="mono" id="zoom-psnr-label">ROI PSNR: -- dB</span>
+        </div>
+        <div class="zoom-grid">
+          <div class="zoom-card">
+            <div class="zoom-caption">Clean ROI (Zoom 2x)</div>
+            <canvas id="zoom-clean"></canvas>
+          </div>
+          <div class="zoom-card">
+            <div class="zoom-caption">Perturbed ROI (Zoom 2x)</div>
+            <canvas id="zoom-perturbed"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel telemetry-panel">
+        <h2>Live Telemetry</h2>
+        <div class="telemetry-grid">
+          <div class="metric-card">
+            <div class="metric-title">Targets Detected</div>
+            <div class="metric-value" id="m-targets">--</div>
+            <div class="metric-sub" id="m-targets-sub">Mean conf: --</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-title">Visual Quality (PSNR)</div>
+            <div class="metric-value" id="m-psnr">--</div>
+            <div class="metric-sub" id="m-psnr-sub">ROI PSNR: --</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-title">CS2ProAimNet (ONNX)</div>
+            <div class="metric-value" id="m-agent">--</div>
+            <div class="metric-sub" id="m-agent-sub">Aim: -- | Shoot: --</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-title">Colorbot HSV (Non-AI)</div>
+            <div class="metric-value" id="m-colorbot">--</div>
+            <div class="metric-sub" id="m-colorbot-sub">HSV ratio: --</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-title">Inference Latency</div>
+            <div class="metric-value" id="m-latency">--</div>
+            <div class="metric-sub" id="m-latency-sub">Squeeze + YOLO + ONNX</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>
+      <strong>Ethical &amp; Research Disclaimer:</strong> Strictly offline academic and defensive research in Adversarial ML. Zero game-memory access, zero real input injection.
+      &nbsp;|&nbsp;
+      <a href="https://github.com/MicheleRuscigno/cs2-ai-security" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+    </p>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
