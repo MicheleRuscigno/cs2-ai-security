@@ -34,6 +34,9 @@ The first benchmark compares three video-layer countermeasures on the **16 unifi
 | **Per-Frame PGD (`eps=0.025`)** | **`1.56`** | **`-59.7%` target drop** | **38.24 dB** | Well above the `32 dB` human imperceptibility threshold |
 | **Invisible Honeypot (`eps=0.05`)** | `--` | **`100.0%` hallucination** | **51.4 dB** Full / **35.1 dB** ROI | `16/16 (100%)` unique randomized empty-wall ROIs |
 
+![Invisible Randomized Honeypot Sample](data/step5_hallucination_sample.png)
+*Visual sample of the Invisible Randomized Honeypot introduced above (`eps=0.05`, `51.4 dB` Full / `35.1 dB` ROI PSNR): the empty-wall ROI remains visually indistinguishable to a human player while forcing `YOLOv8n` to hallucinate a phantom `person` target.*
+
 - **Experimental Context (`aim_botz`):** Bots stand stationary against clean, high-contrast backgrounds, representing a *worst-case stress test* for blinding and explaining why generic cached MTD noise (`+3.2%`) cannot suppress detections without per-frame gradient alignment (`-59.7%`).
 - **Anti-Retraining Design:** Because every frame uses a unique wall ROI position, scale, and PGD random start (`16/16` unique ROIs) constrained to `L_inf <= 0.05` (`35.1 dB` local ROI PSNR), cheat developers cannot harvest a static patch template to retrain YOLO against the trap.
 
@@ -91,11 +94,9 @@ To simulate an adaptive cheat attempting to strip out adversarial noise before i
 
 ---
 
-## 4. AI vs. Non-AI Colorbot & Black-Box Transferability
+## 4. Threat Model Boundaries: Non-AI Colorbot & Black-Box Transferability
 
-Two targeted experiments on the **16 unified frames** evaluate the boundary of neural adversarial defenses against non-AI heuristics and unseen detector architectures:
-
-![Invisible Randomized Honeypot Sample](data/step5_hallucination_sample.png)
+Having closed the full white-box Arms Race loop against a neural detector (`YOLOv8n`) in Section 3, this section stress-tests the **two structural boundaries of the threat model** using the baseline countermeasures (`PGD` and `Standard Honeypot`) to isolate each effect cleanly: (1) what happens when the cheat abandons Deep Learning altogether in favor of a pure color heuristic (`Colorbot HSV`), and (2) how much of a PGD perturbation crafted on `YOLOv8n` survives against a larger, unseen architecture (`YOLOv8s`, *Black-Box*).
 
 ![Section 4 AI vs Non-AI Colorbot and Black-Box Transferability](data/step5_extended_report.png)
 
