@@ -2,6 +2,9 @@
 
 # CS2 AI & Adversarial Anti-Cheat Portfolio
 
+[![Live Interactive Demo](https://img.shields.io/badge/Live_Demo-Launch_in_Browser-2563eb?style=for-the-badge)](https://micheleruscigno.github.io/cs2-ai-security/)
+**Live Interactive Web Demo:** [https://micheleruscigno.github.io/cs2-ai-security/](https://micheleruscigno.github.io/cs2-ai-security/) — runs 100% client-side in your browser via `ONNX Runtime Web` (`YOLOv8n`/`YOLOv8s`, `CS2ProAimNet`, live Feature Squeezing, and Non-AI Colorbot HSV) with zero installation.
+
 Modular end-to-end **Computer Vision**, **Adversarial Machine Learning**, and **Pro-Player Imitation Learning** research suite designed to evaluate offensive and defensive countermeasures against pixel-only, vision-based aimbots in Counter-Strike 2. All experiments operate strictly via offline screen capture on pre-recorded gameplay videos and local bot sessions, with zero game-memory access and zero real mouse or keyboard input automation.
 
 ![CS2 Adversarial Anti-Cheat Showcase](data/demo_showcase.gif)
@@ -73,7 +76,7 @@ To simulate an adaptive cheat attempting to strip out adversarial noise before i
 | **6. Luminance BPDA+EoT (`0.05`) — No Defense** | `--` | **`50.0%` Hallucination** | **`43.8%` Baited** | Success-only (`N=9/16`): **`49.63 dB`** avg / `49.54 dB` med Full |
 | **7. Luminance BPDA+EoT (`0.05`) + Defense (`JPEG+Median`)** | `--` | **`56.2%` Hallucination** | **`56.2%` Baited** | ROI: **`33.50 dB`** avg / **`33.42 dB`** med / `31.93 dB` min (`8/9 >= 32 dB`) |
 
-*\*Note on `+8.1%` recovery: computed as the fraction of lost targets recovered relative to the PGD drop, `(1.75 - 1.56) / (3.88 - 1.56) = 8.1%`. PSNR statistics for Luminance BPDA+EoT are computed strictly on the `9/16` frames that survived Feature Squeezing (excluding failed frames so near-zero perturbations never inflate averages).*
+*\*Note on `+8.1%` recovery: computed as the fraction of lost targets recovered relative to the PGD drop, `(1.75 - 1.56) / (3.88 - 1.56) = 8.1%`. PSNR statistics for Luminance BPDA+EoT are computed strictly on the `9/16` frames that survived Feature Squeezing (excluding failed frames so near-zero perturbations never inflate averages). Regarding the `50.0%` (No Defense) vs. `56.2%` (`JPEG+Median`) hallucination rate: because the Dual-Loss is weighted heavily toward the squeezed branch (`0.7` vs. `0.3`), one borderline frame (`Frame 5`) crosses the detection threshold specifically after smoothing.*
 
 ![Arms Race Defense Evaluation](data/step4_defense_report.png)
 
@@ -102,6 +105,8 @@ Two targeted experiments on the **16 unified frames** evaluate the boundary of n
 | **Exp A — `Colorbot HSV` (Non-AI)** | Trigger / Baited Rate | `100.0%` | **`100.0%`** (Immune) | `37.5%` (Warm wall hues) | Simulated target-crossing on ROI; immune to neural PGD |
 | **Exp B — White-Box (`YOLOv8n`)** | Mean Targets / Frame | `3.88` | **`1.56` (`-59.7%`)** | `--` | Perturbation crafted directly on `YOLOv8n` |
 | **Exp B — Black-Box (`YOLOv8s`)** | Mean Targets / Frame | `5.19` | **`3.75` (`-27.7%`)** | `--` | **Transferability Ratio: `46.4%`** on unseen model |
+
+*\*Methodological note on `-58.2%` vs. `-59.7%`: Exp A reports the per-frame macro average (`41.8%` mean detection rate across the 16 frames -> `-58.2%`), whereas Exp B reports the micro average over total targets across all frames (`25/62 = 40.3%` -> `-59.7%`).*
 
 **Critical Analysis:**
 1. **Non-AI Colorbot (`Simulated Target-Crossing`):** `ColorbotTriggerbot` is evaluated offline in *simulated target-crossing* mode on the target or wall ROI (sending zero real game input). Because it uses pure HSV color-space thresholds with no neural network, neural PGD leaves its trigger rate untouched (`100.0% -> 100.0%`). However, relying solely on color triggers **`37.5%` false activations** on warm background walls, confirming why layered **Defense-in-Depth** (visual + behavioral + server-side checks) is required.
@@ -139,7 +144,6 @@ cs2-ai-security/
 ├── evaluate_defense.py                        # Section 3: Arms Race (Feature Squeezing vs. PGD & Invisible Honeypot)
 ├── evaluate_extended.py                       # Section 4: AI vs. Non-AI Colorbot & Black-Box Transferability
 ├── generate_demo_gif.py                       # Split-screen showcase GIF generator (data/demo_showcase.gif)
-├── generate_report.py                         # Plot generator for live CSV recording sessions
 ├── docs/                                      # Standalone client-side web demo (ONNX Runtime Web / GitHub Pages)
 │   ├── index.html                             # Static web interface (zero build dependencies)
 │   ├── style.css                              # Dark slate/navy technical theme
