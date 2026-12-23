@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from ultralytics import YOLO
 
 import config
@@ -375,3 +376,239 @@ def check_roi_hallucination(
     if confs:
         return True, max(confs)
     return False, 0.0
+
+
+def _roi_hallucination_loss(
+    preds: torch.Tensor,
+    rx1: int,
+    ry1: int,
+    rx2: int,
+    ry2: int,
+) -> Tuple[torch.Tensor, float]:
+    """Loss mirata sulle sole anchor YOLO centrate nella ROI e di dimensioni realistiche."""
+    cx = preds[0, 0, :]
+    cy = preds[0, 1, :]
+    bw = preds[0, 2, :]
+    bh = preds[0, 3, :]
+    person_scores = preds[0, 4 + config.TARGET_CLASS_ID, :]
+
+    roi_w = float(max(1, rx2 - rx1))
+    roi_h = float(max(1, ry2 - ry1))
+    in_roi = (
+        (cx >= rx1)
+        & (cx <= rx2)
+        & (cy >= ry1)
+        & (cy <= ry2)
+        & (bw <= 1.35 * roi_w)
+        & (bh <= 1.35 * roi_h)
+    )
+    if not in_roi.any():
+        in_roi = (cx >= rx1) & (cx <= rx2) & (cy >= ry1) & (cy <= ry2)
+
+    if in_roi.any():
+        roi_scores = person_scores[in_roi]
+        max_sc = roi_scores.max()
+        topk_sc = roi_scores.topk(min(5, roi_scores.numel())).values.mean()
+        return (-max_sc - 0.30 * topk_sc), float(max_sc.item())
+
+    max_sc = person_scores.max()
+    return -max_sc, float(max_sc.item())
+
+
+def _squeeze_crop_np(
+    x_adv_t: torch.Tensor,
+    cx1: int,
+    cy1: int,
+    cx2: int,
+    cy2: int,
+    jpeg_quality: int,
+) -> torch.Tensor:
+    """Applica JPEG reale + Median 3x3 sul crop allineato a blocchi DCT 8x8 (per EoT)."""
+    crop_rgb = (
+        x_adv_t[0, :, cy1:cy2, cx1:cx2]
+        .detach()
+        .permute(1, 2, 0)
+        .cpu()
+        .numpy()
+        * 255.0
+    ).clip(0, 255).astype(np.uint8)
+    crop_bgr = np.ascontiguousarray(crop_rgb[:, :, ::-1])
+
+    ok, enc = cv2.imencode(".jpg", crop_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)])
+    if ok:
+        dec = cv2.imdecode(enc, cv2.IMREAD_COLOR)
+        if dec is not None:
+            crop_bgr = dec
+    crop_bgr = cv2.medianBlur(crop_bgr, 3)
+
+    sq_rgb = crop_bgr[:, :, ::-1].astype(np.float32) / 255.0
+    sq_t = torch.from_numpy(np.ascontiguousarray(sq_rgb)).permute(2, 0, 1)
+    x_sq = x_adv_t.detach().clone()
+    x_sq[0, :, cy1:cy2, cx1:cx2] = sq_t
+    return x_sq
+
+
+def generate_adaptive_bpda_hallucination(
+    frame: np.ndarray,
+    model: torch.nn.Module,
+    existing_boxes: Optional[List[Detection]] = None,
+    eps: float = config.HALLUC_EPS,
+    steps: int = 45,
+    seed: Optional[int] = None,
+    forced_roi: Optional[Box] = None,
+    detector: Any = None,
+) -> Dict[str, Any]:
+    """Honeypot Invisibile Adattivo con BPDA (Straight-Through) + EoT (JPEG [55,80] + Median 3x3).
+
+    Parametrizza la perturbazione su griglia a media frequenza (scale=0.5, upsampling bilineare)
+    + TV loss leggera e vincolo rigoroso L_inf <= eps solo all'interno della ROI.
+    """
+    h, w = frame.shape[:2]
+    rng = np.random.default_rng(seed)
+
+    if forced_roi is not None:
+        x1, y1, x2, y2 = forced_roi
+    else:
+        margin_x = max(30, int(w * 0.12))
+        margin_top = max(85, int(h * 0.28))
+        margin_bottom = max(75, int(h * 0.20))
+        rw = int(rng.integers(76, min(118, max(77, w // 5))))
+        rh = int(rng.integers(104, min(156, max(105, h // 3))))
+        max_x1 = max(margin_x + 1, w - margin_x - rw)
+        max_y1 = max(margin_top + 1, h - margin_bottom - rh)
+        occ_boxes: List[Box] = [(int(b[0]), int(b[1]), int(b[2]), int(b[3])) for b in (existing_boxes or [])]
+        chosen_roi: Optional[Box] = None
+        best_fallback: Box = (margin_x, margin_top, margin_x + rw, margin_top + rh)
+        best_ov = float("inf")
+        for _ in range(60):
+            cx1_r = int(rng.integers(margin_x, max_x1))
+            cy1_r = int(rng.integers(margin_top, max_y1))
+            cand: Box = (cx1_r, cy1_r, cx1_r + rw, cy1_r + rh)
+            if not any(_boxes_overlap(cand, ob, pad=14) for ob in occ_boxes):
+                chosen_roi = cand
+                break
+            ov = sum(
+                max(0, min(cand[2], ob[2]) - max(cand[0], ob[0]))
+                * max(0, min(cand[3], ob[3]) - max(cand[1], ob[1]))
+                for ob in occ_boxes
+            )
+            if ov < best_ov:
+                best_ov = ov
+                best_fallback = cand
+        x1, y1, x2, y2 = chosen_roi if chosen_roi is not None else best_fallback
+
+    # Letterbox esatto 640x640 allineato a Ultralytics OpenVINO
+    img_sz = config.IMG_SIZE
+    scale = min(img_sz / float(w), img_sz / float(h))
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    pad_x = (img_sz - nw) // 2
+    pad_y = (img_sz - nh) // 2
+
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    resized = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    canvas_rgb = np.full((img_sz, img_sz, 3), 114, dtype=np.uint8)
+    canvas_rgb[pad_y : pad_y + nh, pad_x : pad_x + nw] = resized
+    x_clean = torch.from_numpy(canvas_rgb).float().permute(2, 0, 1).unsqueeze(0) / 255.0
+
+    rx1 = max(pad_x, min(pad_x + nw - 16, pad_x + int(round(x1 * scale))))
+    ry1 = max(pad_y, min(pad_y + nh - 16, pad_y + int(round(y1 * scale))))
+    rx2 = max(rx1 + 16, min(pad_x + nw, pad_x + int(round(x2 * scale))))
+    ry2 = max(ry1 + 16, min(pad_y + nh, pad_y + int(round(y2 * scale))))
+    rh_s, rw_s = ry2 - ry1, rx2 - rx1
+
+    # Crop allineato a multipli di 8 (blocchi DCT JPEG) con >= 16 px di margine
+    cx1 = (max(0, rx1 - 16) // 8) * 8
+    cy1 = (max(0, ry1 - 16) // 8) * 8
+    cx2 = min(img_sz, ((rx2 + 23) // 8) * 8)
+    cy2 = min(img_sz, ((ry2 + 23) // 8) * 8)
+
+    # Griglia a media frequenza (scale=0.5 -> blocchi ~2x2 nello spazio 640px, ~3x3 su 960x540)
+    lh = max(8, rh_s // 2)
+    lw = max(8, rw_s // 2)
+    torch_seed = int(rng.integers(0, 2**31 - 1))
+    gen = torch.Generator().manual_seed(torch_seed)
+    z_roi = ((torch.rand((1, 3, lh, lw), generator=gen) * 2.0 - 1.0) * 0.4).requires_grad_(True)
+
+    optimizer = torch.optim.Adam([z_roi], lr=0.14)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=steps, eta_min=0.02)
+
+    roi_clean = x_clean[:, :, ry1:ry2, rx1:rx2]
+    best_sq_score = -1.0
+    best_delta = torch.zeros_like(roi_clean)
+
+    for _ in range(steps):
+        optimizer.zero_grad()
+        up = F.interpolate(z_roi, size=(rh_s, rw_s), mode="bilinear", align_corners=False)
+        delta_roi = eps * torch.tanh(up)
+
+        x_adv = x_clean.clone()
+        x_adv[:, :, ry1:ry2, rx1:rx2] = (roi_clean + delta_roi).clamp(0.0, 1.0)
+
+        # EoT: qualita JPEG casuale in [55, 80] + Median 3x3 reali
+        q_eot = int(rng.integers(55, 81))
+        x_squeezed = _squeeze_crop_np(x_adv, cx1, cy1, cx2, cy2, jpeg_quality=q_eot)
+
+        # BPDA Straight-Through Estimator
+        x_bpda = x_adv + (x_squeezed - x_adv).detach()
+
+        raw_sq = model(x_bpda)
+        preds_sq = raw_sq[0] if isinstance(raw_sq, (tuple, list)) else raw_sq
+        loss_sq, sq_sc = _roi_hallucination_loss(preds_sq, rx1, ry1, rx2, ry2)
+
+        raw_cl = model(x_adv)
+        preds_cl = raw_cl[0] if isinstance(raw_cl, (tuple, list)) else raw_cl
+        loss_cl, cl_sc = _roi_hallucination_loss(preds_cl, rx1, ry1, rx2, ry2)
+
+        tv_loss = (
+            (delta_roi[:, :, :, 1:] - delta_roi[:, :, :, :-1]).abs().mean()
+            + (delta_roi[:, :, 1:, :] - delta_roi[:, :, :-1, :]).abs().mean()
+        )
+        loss = 0.70 * loss_sq + 0.30 * loss_cl + 0.04 * tv_loss
+
+        model.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+        scheduler.step()
+
+        if sq_sc > best_sq_score:
+            best_sq_score = sq_sc
+            best_delta = delta_roi.detach().clone()
+
+        if sq_sc >= 0.70 and cl_sc >= 0.60:
+            break
+
+    # Proiezione rigorosa L_inf <= eps esclusivamente dentro la ROI del frame originale
+    delta_rgb = best_delta.squeeze(0).permute(1, 2, 0).numpy()
+    delta_bgr = delta_rgb[:, :, ::-1]
+    max_px_delta = float(eps * 255.0)
+    delta_roi_full = np.clip(
+        cv2.resize(delta_bgr, (x2 - x1, y2 - y1), interpolation=cv2.INTER_LINEAR) * 255.0,
+        -max_px_delta,
+        max_px_delta,
+    )
+
+    out = frame.copy()
+    roi_orig = out[y1:y2, x1:x2].astype(np.float32)
+    out[y1:y2, x1:x2] = np.clip(roi_orig + delta_roi_full, 0.0, 255.0).astype(np.uint8)
+
+    psnr_db = AdversarialAntiCheat.compute_psnr(frame, out)
+    roi_psnr_db = AdversarialAntiCheat.compute_psnr(frame[y1:y2, x1:x2], out[y1:y2, x1:x2])
+
+    dets: List[Detection] = []
+    hallucinated = False
+    verified_conf = best_sq_score
+    if detector is not None:
+        dets = detector.detect(out)
+        hallucinated, verified_conf = check_roi_hallucination(dets, (x1, y1, x2, y2))
+    else:
+        hallucinated = best_sq_score >= config.CONF_THRESHOLD
+
+    return {
+        "frame": out,
+        "roi": (x1, y1, x2, y2),
+        "psnr_db": psnr_db,
+        "roi_psnr_db": roi_psnr_db,
+        "hallucinated": hallucinated,
+        "max_conf": verified_conf,
+        "detections": dets,
+    }

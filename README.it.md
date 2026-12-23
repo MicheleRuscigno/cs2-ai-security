@@ -12,7 +12,7 @@ Suite di ricerca modulare end-to-end di **Computer Vision**, **Adversarial Machi
 - **Problema:** I cheat esterni moderni aggirano sempre più spesso gli anti-cheat basati sulla memoria affidandosi unicamente alla Computer Vision per osservare il flusso video, individuare i giocatori visibili e automatizzare mira o sparo.
 - **Approccio:** Invece di scansionare la memoria di sistema, il progetto valuta un'architettura unificata di **difesa AI-vs-AI sul livello video** che combina perturbazioni avversarie impercettibili (**PGD**, *Projected Gradient Descent*) per accecare i detector neurali con un **Honeypot Invisibile Randomizzato** (Targeted PGD Hallucination) che induce il detector ad allucinare nemici inesistenti su muri vuoti restando impercettibile all'occhio umano.
 - **Sperimentazione:** Per validare realisticamente entrambi i fronti è stato costruito un intero cheat visivo simulato — accoppiando un detector locale `YOLOv8n` a un agente di Behavioral Cloning addestrato su veri replay competitivi HLTV — sottoposto poi a una corsa agli armamenti contro filtri **Feature Squeezing**, un colorbot non-AI in spazio **HSV** (*Hue, Saturation, Value*) e un detector Black-Box sconosciuto (`YOLOv8s`).
-- **Risultati chiave:** Su un set unificato di 16 frame 16:9 puliti, il PGD per-frame sopprime il **59.7%** delle rilevazioni e disturba il **75.0%** dei vettori di mira dell'agente restando impercettibile (`38.24 dB` di **PSNR**, *Peak Signal-to-Noise Ratio*, oltre la soglia umana di `32 dB`). L'Honeypot Invisibile Randomizzato raggiunge il **100.0%** di successo (`51.4 dB` PSNR globale / `35.1 dB` sulla **ROI**, *Region of Interest*) e inganna l'agente nell'**81.2%** dei frame — mentre Feature Squeezing evidenzia il compromesso fondamentale **Invisibilità vs. Robustezza**, azzerando le allucinazioni non filtrate (`100.0% -> 0.0%`) ma recuperando solo il **+8.1%** dei target persi sotto PGD.
+- **Risultati chiave:** Su un set unificato di 16 frame 16:9 puliti, il PGD per-frame sopprime il **59.7%** delle rilevazioni e disturba il **75.0%** dei vettori di mira dell'agente restando impercettibile (`38.24 dB` di **PSNR**, *Peak Signal-to-Noise Ratio*, oltre la soglia umana di `32 dB`). L'Honeypot Invisibile Randomizzato raggiunge il **100.0%** di successo (`51.4 dB` PSNR globale / `35.1 dB` sulla **ROI**, *Region of Interest*) e inganna l'agente nell'**81.2%** dei frame. Sebbene **Feature Squeezing** azzeri le allucinazioni non filtrate (`100.0% -> 0.0%`), potenziare la trappola con **BPDA+EoT** (*Backward Pass Differentiable Approximation + Expectation Over Transformation*) ripristina l'**`87.5%` di sopravvivenza** e l'**`81.2%` di Agent Baited** anche dopo `JPEG q=65 + Median 3x3` (`49.97 dB` Full / `33.61 dB` ROI PSNR).
 
 > **Metodologia Unificata dei Benchmark:** Tutte e quattro le valutazioni seguenti sono eseguite sullo **stesso identico set deterministico di 16 frame attivi 16:9 puliti** (privi di banner YouTube, `CS2 Aim Botz`, salvati localmente in `data/frames/`). Di conseguenza ogni baseline `CLEAN` (`3.88` target/frame, `6.2%` Shoot Rate dell'agente) e ogni confronto PGD/Honeypot risultano al 100% coerenti e rigorosamente *paired* in tutto il repository.
 
@@ -61,23 +61,29 @@ Per misurare l'impatto delle contromisure avversarie sul comportamento decisiona
 
 ## 3. Adversarial Arms Race: Feature Squeezing
 
-Per simulare un cheat adattivo che tenta di ripulire il rumore avversario prima dell'inferenza, è stata implementata in `src/defense.py` la contromisura **Feature Squeezing** (ispirata a *Xu et al., NDSS*) in puro OpenCV/NumPy (`JPEG quality=65 + Median 3x3`, latenza **`11.55 ms/frame`** su CPU), valutata sui **16 frame unificati**.
+Per simulare un cheat adattivo che tenta di ripulire il rumore avversario prima dell'inferenza, è stata implementata in `src/defense.py` la contromisura **Feature Squeezing** (ispirata a *Xu et al., NDSS*) in puro OpenCV/NumPy (`JPEG quality=65 + Median 3x3`, latenza **`10.86 ms/frame`** su CPU), valutata sui **16 frame unificati**. Per chiudere il ciclo dell'Arms Race (*Athalye et al., ICML 2018*), sulle stesse identiche ROI randomizzate è stato testato un **Honeypot Adattivo BPDA+EoT** (`eps=0.05`, griglia latente a media frequenza + approssimazione Straight-Through del gradiente attraverso JPEG casuale `[55, 80]` e Median `3x3`).
 
-| Condizione | Target / Frame | Shoot / Hallucination Rate | Aim Disruption / Agent Baited |
-| :--- | :---: | :---: | :---: |
-| **1. CLEAN** | `3.88` | `6.2%` Shoot | `--` |
-| **2. PGD (`0.025`) — No Defense** | `1.56` (`-59.7%`) | `37.5%` Shoot | `75.0%` Disruption |
-| **3. PGD (`0.025`) + Defense (`JPEG+Median`)** | **`1.75` (`+8.1%` recovery*)** | `31.2%` Shoot | `68.8%` Disruption |
-| **4. Invisible Honeypot (`0.05`) — No Defense** | `--` | `100.0%` Hallucination | `81.2%` Baited |
-| **5. Invisible Honeypot (`0.05`) + Defense (`JPEG+Median`)** | `--` | **`0.0%` Hallucination** | **`0.0%` Baited** |
+| Condizione | Target / Frame | Shoot / Hallucination Rate | Aim Disruption / Agent Baited | Qualità Visiva (PSNR) |
+| :--- | :---: | :---: | :---: | :---: |
+| **1. CLEAN** | `3.88` | `6.2%` Shoot | `--` | `INF` |
+| **2. PGD (`0.025`) — No Defense** | `1.56` (`-59.7%`) | `37.5%` Shoot | `75.0%` Disruption | `38.24 dB` |
+| **3. PGD (`0.025`) + Defense (`JPEG+Median`)** | **`1.75` (`+8.1%` recovery*)** | `31.2%` Shoot | `68.8%` Disruption | `--` |
+| **4. Standard Honeypot (`0.05`) — No Defense** | `--` | `100.0%` Hallucination | `81.2%` Baited | `51.4 dB` Full / `35.1 dB` ROI |
+| **5. Standard Honeypot (`0.05`) + Defense (`JPEG+Median`)** | `--` | **`0.0%` Hallucination** | **`0.0%` Baited** | `--` |
+| **6. Adaptive BPDA+EoT Honeypot (`0.05`) — No Defense** | `--` | **`93.8%` Hallucination** | **`87.5%` Baited** | **`49.97 dB` Full / `33.61 dB` ROI** *(min `29.85 dB`)* |
+| **7. Adaptive BPDA+EoT Honeypot (`0.05`) + Defense (`JPEG+Median`)** | `--` | **`87.5%` Hallucination** | **`81.2%` Baited** | Sopravvive a `JPEG q=65 + Median 3x3` |
 
 *\*Nota su `+8.1%` recovery: quota di target persi recuperati rispetto al calo introdotto dal PGD, ovvero `(1.75 - 1.56) / (3.88 - 1.56) = 8.1%`.*
 
 ![Arms Race Defense Evaluation](data/step4_defense_report.png)
 
-**Analisi Critica — Il Compromesso Invisibilità vs. Robustezza:**
-- **Tenuta del Blinding PGD:** contro il PGD per-frame, `JPEG q=65 + Median 3x3` recupera solo il **`+8.1%`** dei target persi (`1.56 -> 1.75` contro `3.88` puliti) e mantiene l'Aim Disruption al **`68.8%`**, dimostrando che il blinding adattivo resta fortemente efficace anche sotto input filtering.
-- **Fragilità delle Allucinazioni Invisibili non Filtrate:** al contrario, l'Honeypot Invisibile Randomizzato (`ROI PSNR 35.1 dB`) crolla dal **`100.0%` allo `0.0%`** sotto `JPEG + Median`. Poiché le allucinazioni impercettibili si basano su micro-pattern ad alta frequenza, la quantizzazione JPEG e il filtro mediano li cancellano del tutto. In letteratura di Adversarial ML questo compromesso si affronta integrando **Expectation Over Transformation (EoT)** — approssimazioni differenziabili di JPEG e blur dentro il ciclo PGD — che ripristinano la sopravvivenza ai filtri a fronte di una lieve riduzione del PSNR locale.
+![Adaptive BPDA+EoT Honeypot Visual Verification](data/step4_bpda_honeypot_sample.png)
+*Verifica visiva onesta dell'Honeypot Adattivo BPDA+EoT (`eps=0.05`): zoom 2x sul muro pulito (1) vs. ROI BPDA+EoT a `39.2 dB` (2), frame intero a `54.9 dB` (3) e `YOLOv8n` che allucina `FAKE person 0.89` DOPO l'intero filtro `JPEG q=65 + Median 3x3` (4).*
+
+**Analisi Critica — Ciclo Completo dell'Arms Race e Principio del Deadlock:**
+- **Tenuta del Blinding PGD:** contro il PGD per-frame, `JPEG q=65 + Median 3x3` recupera solo il **`+8.1%`** dei target persi (`1.56 -> 1.75` contro `3.88` puliti) e mantiene l'Aim Disruption al **`68.8%`**.
+- **Chiusura del Ciclo con BPDA+EoT (*Athalye et al., ICML 2018*):** mentre l'Honeypot Standard (`ROI PSNR 35.1 dB`) crolla dal **`100.0%` allo `0.0%`** sotto Feature Squeezing, ottimizzare perturbazioni a media frequenza con **BPDA Straight-Through + EoT** ripristina la sopravvivenza all'**`87.5%` di Hallucination** e all'**`81.2%` di Agent Baited** dopo `JPEG q=65 + Median 3x3`, con un modesto compromesso di `-1.5 dB` sul ROI PSNR (`35.1 dB -> 33.61 dB` medio, ancora sopra la soglia di `32 dB`).
+- **Il Deadlock per l'Attaccante:** una volta che l'Honeypot sopravvive allo squeezing standard, lo sviluppatore del cheat resta bloccato in un compromesso perdente: aumentare la compressione JPEG o la sfocatura fino a cancellare le trappole BPDA+EoT degrada le sagome dei nemici reali e compromette la precisione del proprio aimbot.
 
 ---
 
@@ -105,7 +111,7 @@ Due esperimenti mirati sui **16 frame unificati** valutano i confini delle difes
 ## Architettura in Produzione
 
 1. **Blinding lato GPU tramite Shader Dinamici:** il divario tra MTD generico in cache (`+3.2%`, inefficace) e PGD adattivo per-frame (`-59.7%` a `38.24 dB`) conferma che la perturbazione deve aderire alla geometria reale dei bersagli. In un engine reale questo va integrato lato GPU tramite **shader dinamici applicati alle texture/skin dei giocatori nemici**, a 144+ FPS e latenza trascurabile.
-2. **Allucinazioni Invisibili con Rotazione Seed ed EoT:** le allucinazioni dinamiche su muro vanno abbinate a **rotazione lato server di seed e ROI a ogni partita** (impedendo il retraining statico) e **ottimizzazione EoT** (per resistere a filtri client-side come Feature Squeezing).
+2. **Allucinazioni Invisibili BPDA+EoT con Rotazione Seed:** come dimostrato nella Sezione 3 (`87.5%` di sopravvivenza dopo `JPEG q=65 + Median 3x3`), le allucinazioni dinamiche su muro vanno abbinate a **rotazione lato server di seed e ROI a ogni partita** (impedendo il retraining statico) e **ottimizzazione BPDA+EoT** (per resistere a filtri client-side).
 
 ---
 
@@ -113,7 +119,7 @@ Due esperimenti mirati sui **16 frame unificati** valutano i confini delle difes
 
 - **Ampiezza del Campione:** tutti e quattro i benchmark operano su `16` frame 16:9 puliti di una singola mappa ad alto contrasto (`CS2 Aim Botz`); la calibrazione in produzione richiede test multi-mappa (fumo, flash, zone in ombra).
 - **Latenza PGD su CPU:** PGD per-frame e Targeted PGD Hallucination girano offline su CPU per scopi di valutazione scientifica; il deployment in tempo reale richiede shader GPU o generatori neurali veloci.
-- **EoT e Ensemble Multi-Architettura:** integrare EoT differenziabile (JPEG/blur) nel ciclo di allucinazione e ottimizzare il PGD su un *ensemble* di detector (es. YOLO + RT-DETR + Faster R-CNN) per portare la trasferibilità Black-Box oltre il `46.4%` sono i principali sviluppi futuri.
+- **Ensemble Multi-Architettura:** ottimizzare PGD e allucinazioni BPDA+EoT su un *ensemble* di detector (es. YOLO + RT-DETR + Faster R-CNN) per portare la trasferibilità Black-Box oltre il `46.4%` è il principale sviluppo futuro.
 - **Perimetro del Threat Model:** le difese coprono esclusivamente cheat visivi pixel-only e affiancano — senza sostituire — le protezioni kernel e server-side contro cheat di lettura memoria.
 
 ---
