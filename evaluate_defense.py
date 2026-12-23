@@ -103,14 +103,14 @@ def save_bpda_visual_sample(
         gridspec_kw={"width_ratios": [1.0, 1.0, 1.65, 1.65]},
     )
     fig.suptitle(
-        f"Adaptive BPDA+EoT Honeypot (eps={config.HALLUC_EPS:.2f}) — Visual Inspection & Survival After JPEG q=65 + Median 3x3",
+        f"Luminance-Only Adaptive BPDA+EoT Honeypot (eps={config.HALLUC_EPS:.2f}) — Visual Inspection After JPEG q=65 + Median 3x3",
         color="white",
-        fontsize=12.5,
+        fontsize=12.2,
         fontweight="bold",
     )
     titles = [
-        "1. Clean Wall ROI (Zoom 2x)",
-        f"2. BPDA+EoT ROI (Zoom 2x | ROI PSNR: {roi_psnr:.1f} dB)",
+        "1. Clean ROI (Zoom 2x)",
+        f"2. Luminance BPDA+EoT ROI (Zoom 2x | ROI PSNR: {roi_psnr:.1f} dB)",
         f"3. Full Frame BPDA+EoT (Full PSNR: {full_psnr:.1f} dB)",
         f"4. YOLO AFTER JPEG q=65 + Median 3x3 (conf={sq_conf:.2f})",
     ]
@@ -136,12 +136,11 @@ def run_arms_race(
     yolo_s = YOLO(str(config.MODELS_DIR / "yolov8s.pt"))
 
     records: List[Dict[str, float]] = []
-    best_sample = None
-    best_sample_score = -1.0
+    sample_candidates: List[Dict[str, object]] = []
 
     total = len(frames)
     t0 = time.perf_counter()
-    print(f"\n[Section 3] Valutazione Arms Race (7 condizioni, {DEFENSE_MODE}) su {total} frame unificati...")
+    print(f"\n[Section 3] Valutazione Arms Race (7 condizioni, Luminance BPDA+EoT, {DEFENSE_MODE}) su {total} frame...")
 
     for idx, clean_frame in enumerate(frames, 1):
         # 1) CLEAN
@@ -195,13 +194,13 @@ def run_arms_race(
         hpd_yaw, hpd_pitch, hpd_shoot = agent.predict(hpd_roi_dets if hpd_roi_dets else hpd_dets, hal_def_frame.shape)
         hpd_baited = evaluate_agent.check_agent_baited(hpd_halluc, hpd_yaw, hpd_pitch, hpd_shoot, roi, hal_def_frame.shape)
 
-        # 6) Adaptive BPDA+EoT Honeypot (eps=0.05, stessa ROI) - No Defense
+        # 6) Adaptive Luminance BPDA+EoT Honeypot (eps=0.05, stessa ROI) - No Defense
         agent.reset()
         bpda = generate_adaptive_bpda_hallucination(
             clean_frame,
             pt_model,
             eps=config.HALLUC_EPS,
-            steps=45,
+            steps=55,
             seed=5000 + idx,
             forced_roi=roi,
             detector=detector,
@@ -211,7 +210,7 @@ def run_arms_race(
         b_yaw, b_pitch, b_shoot = agent.predict(bpda_in, bpda["frame"].shape)
         bpda_baited = evaluate_agent.check_agent_baited(bpda_ok, b_yaw, b_pitch, b_shoot, roi, bpda["frame"].shape)
 
-        # 7) Adaptive BPDA+EoT Honeypot (eps=0.05) + Defense integrale (JPEG q=65 + Median 3x3)
+        # 7) Adaptive Luminance BPDA+EoT Honeypot (eps=0.05) + Defense integrale (JPEG q=65 + Median 3x3)
         agent.reset()
         bpda_def_frame = InputDefense.apply_defense(bpda["frame"], mode=DEFENSE_MODE)
         bd_dets = detector.detect(bpda_def_frame)
@@ -220,17 +219,23 @@ def run_arms_race(
         bd_yaw, bd_pitch, bd_shoot = agent.predict(bd_in, bpda_def_frame.shape)
         bpda_def_baited = evaluate_agent.check_agent_baited(bd_ok, bd_yaw, bd_pitch, bd_shoot, roi, bpda_def_frame.shape)
 
-        # Seleziona un frame campione rappresentativo: lontano da radar/killfeed e con ROI PSNR vicino alla media (~33.6 dB)
-        fh, fw = clean_frame.shape[:2]
-        in_clean_zone = (rx1 > 0.22 * fw) and (rx2 < 0.72 * fw)
-        psnr_closeness = -abs(bpda["roi_psnr_db"] - 33.6)
-        sample_score = (20.0 if bd_ok else 0.0) + (10.0 if in_clean_zone else 0.0) + psnr_closeness + 0.5 * bd_conf
-        if sample_score > best_sample_score:
-            best_sample_score = sample_score
-            best_sample = (
-                clean_frame, bpda["frame"], bpda_def_frame, roi, bd_dets,
-                bpda["psnr_db"], bpda["roi_psnr_db"], bd_conf,
-            )
+        if bd_ok:
+            fh, fw = clean_frame.shape[:2]
+            in_radar = (rx1 < 0.22 * fw) and (ry1 < 0.45 * fh)
+            in_killfeed = (rx2 > 0.74 * fw) and (ry1 < 0.55 * fh)
+            in_watermark = (rx1 < 0.52 * fw) and (ry2 > 0.72 * fh)
+            is_clean_zone = not (in_radar or in_killfeed or in_watermark)
+            sample_candidates.append({
+                "frame_idx": idx,
+                "is_clean_zone": is_clean_zone,
+                "roi_psnr": float(bpda["roi_psnr_db"]),
+                "full_psnr": float(bpda["psnr_db"]),
+                "conf": float(bd_conf),
+                "payload": (
+                    clean_frame, bpda["frame"], bpda_def_frame, roi, bd_dets,
+                    bpda["psnr_db"], bpda["roi_psnr_db"], bd_conf,
+                ),
+            })
 
         records.append({
             "frame_idx": idx,
@@ -261,10 +266,10 @@ def run_arms_race(
             f"BPDA NoDef={int(bpda_ok)} -> AfterDef={int(bd_ok)} (conf={bd_conf:.2f}, ROI PSNR={bpda['roi_psnr_db']:.1f} dB)"
         )
 
-    return records, best_sample
+    return records, sample_candidates
 
 
-def save_csv_and_plot(records: List[Dict[str, float]], best_sample: Optional[tuple]) -> None:
+def save_csv_and_plot(records: List[Dict[str, float]], sample_candidates: List[Dict[str, object]]) -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     csv_path = config.DATA_DIR / "step4_defense_benchmark.csv"
     with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
@@ -292,9 +297,30 @@ def save_csv_and_plot(records: List[Dict[str, float]], best_sample: Optional[tup
     bpda_bait = 100.0 * float(np.mean([r["bpda_baited"] for r in records]))
     bpda_def_hal = 100.0 * float(np.mean([r["bpda_def_halluc"] for r in records]))
     bpda_def_bait = 100.0 * float(np.mean([r["bpda_def_baited"] for r in records]))
-    bpda_full_psnr = float(np.mean([r["bpda_full_psnr"] for r in records]))
-    bpda_roi_psnr_avg = float(np.mean([r["bpda_roi_psnr"] for r in records]))
-    bpda_roi_psnr_min = float(np.min([r["bpda_roi_psnr"] for r in records]))
+
+    # Statistiche PSNR rigorose ESCLUSIVAMENTE sui frame di successo sotto Feature Squeezing
+    succ_rows = [r for r in records if int(r["bpda_def_halluc"]) == 1]
+    n_succ = len(succ_rows)
+    if n_succ > 0:
+        succ_full = [float(r["bpda_full_psnr"]) for r in succ_rows]
+        succ_roi = [float(r["bpda_roi_psnr"]) for r in succ_rows]
+        bpda_full_avg = float(np.mean(succ_full))
+        bpda_full_med = float(np.median(succ_full))
+        bpda_roi_avg = float(np.mean(succ_roi))
+        bpda_roi_med = float(np.median(succ_roi))
+        bpda_roi_min = float(np.min(succ_roi))
+        n_roi_ge32 = sum(1 for v in succ_roi if v >= 32.0)
+    else:
+        bpda_full_avg = bpda_full_med = bpda_roi_avg = bpda_roi_med = bpda_roi_min = 0.0
+        n_roi_ge32 = 0
+
+    # Seleziona il frame campione pulito (fuori radar/killfeed/watermark) piu vicino alla mediana ROI PSNR
+    chosen_sample_info = None
+    if sample_candidates:
+        clean_cands = [c for c in sample_candidates if c["is_clean_zone"]]
+        pool = clean_cands if clean_cands else sample_candidates
+        chosen_sample_info = min(pool, key=lambda c: abs(float(c["roi_psnr"]) - bpda_roi_med))
+    best_sample = chosen_sample_info["payload"] if chosen_sample_info is not None else None
 
     pgd_drop_pct = 100.0 * (clean_tgt - pgd_tgt) / clean_tgt if clean_tgt > 0 else 0.0
     lost_targets = max(1e-6, clean_tgt - pgd_tgt)
@@ -378,22 +404,41 @@ def save_csv_and_plot(records: List[Dict[str, float]], best_sample: Optional[tup
 
     sample_path = save_bpda_visual_sample(*best_sample) if best_sample is not None else None
 
+    print("\n================ PER-FRAME BPDA+EoT DETAILS (1..16) ================")
+    print(f"{'Frm':>3} | {'NoDef':>5} | {'DefOk':>5} | {'DefBait':>7} | {'DefConf':>7} | {'FullPSNR':>8} | {'ROIPSNR':>7}")
+    print("-" * 60)
+    for r in records:
+        print(
+            f"{int(r['frame_idx']):>3} | {int(r['bpda_halluc']):>5} | {int(r['bpda_def_halluc']):>5} | "
+            f"{int(r['bpda_def_baited']):>7} | {float(r['bpda_def_conf']):>7.3f} | "
+            f"{float(r['bpda_full_psnr']):>8.2f} | {float(r['bpda_roi_psnr']):>7.2f}"
+        )
+
     print("\n================ SECTION 3: ARMS RACE SUMMARY (7 CONDITIONS) ================")
     print(f"Frame unificati: {len(records)} | Difesa: {DEFENSE_MODE} ({avg_def_ms:.2f} ms/frame)")
-    print(f"{'Condizione':<36} | {'Tgt/Frm':>7} | {'Shoot/Hal%':>10} | {'Disr/Bait%':>10}")
-    print("-" * 74)
-    print(f"{'1. CLEAN':<36} | {clean_tgt:>7.2f} | {clean_shoot:>9.1f}% | {'--':>10}")
-    print(f"{'2. PGD (0.025) No Defense':<36} | {pgd_tgt:>7.2f} | {pgd_shoot:>9.1f}% | {pgd_dis:>9.1f}%")
-    print(f"{'3. PGD (0.025) + Defense':<36} | {pd_tgt:>7.2f} | {pd_shoot:>9.1f}% | {pd_dis:>9.1f}%")
-    print(f"{'4. STD HONEYPOT (0.05) No Defense':<36} | {'--':>7} | {hp_hal:>9.1f}% | {hp_bait:>9.1f}%")
-    print(f"{'5. STD HONEYPOT (0.05) + Defense':<36} | {'--':>7} | {hpd_hal:>9.1f}% | {hpd_bait:>9.1f}%")
-    print(f"{'6. BPDA+EoT HONEYPOT No Defense':<36} | {'--':>7} | {bpda_hal:>9.1f}% | {bpda_bait:>9.1f}%")
-    print(f"{'7. BPDA+EoT HONEYPOT + Defense':<36} | {'--':>7} | {bpda_def_hal:>9.1f}% | {bpda_def_bait:>9.1f}%")
-    print("-" * 74)
+    print(f"{'Condizione':<38} | {'Tgt/Frm':>7} | {'Shoot/Hal%':>10} | {'Disr/Bait%':>10}")
+    print("-" * 76)
+    print(f"{'1. CLEAN':<38} | {clean_tgt:>7.2f} | {clean_shoot:>9.1f}% | {'--':>10}")
+    print(f"{'2. PGD (0.025) No Defense':<38} | {pgd_tgt:>7.2f} | {pgd_shoot:>9.1f}% | {pgd_dis:>9.1f}%")
+    print(f"{'3. PGD (0.025) + Defense':<38} | {pd_tgt:>7.2f} | {pd_shoot:>9.1f}% | {pd_dis:>9.1f}%")
+    print(f"{'4. STD HONEYPOT (0.05) No Defense':<38} | {'--':>7} | {hp_hal:>9.1f}% | {hp_bait:>9.1f}%")
+    print(f"{'5. STD HONEYPOT (0.05) + Defense':<38} | {'--':>7} | {hpd_hal:>9.1f}% | {hpd_bait:>9.1f}%")
+    print(f"{'6. LUMINANCE BPDA+EoT No Defense':<38} | {'--':>7} | {bpda_hal:>9.1f}% | {bpda_bait:>9.1f}%")
+    print(f"{'7. LUMINANCE BPDA+EoT + Defense':<38} | {'--':>7} | {bpda_def_hal:>9.1f}% | {bpda_def_bait:>9.1f}%")
+    print("-" * 76)
     print(
-        f"BPDA+EoT PSNR -> Full: {bpda_full_psnr:.2f} dB | "
-        f"ROI avg: {bpda_roi_psnr_avg:.2f} dB | ROI min: {bpda_roi_psnr_min:.2f} dB"
+        f"Success-Only PSNR (N={n_succ}/{len(records)}): "
+        f"Full avg/med = {bpda_full_avg:.2f}/{bpda_full_med:.2f} dB | "
+        f"ROI avg/med/min = {bpda_roi_avg:.2f}/{bpda_roi_med:.2f}/{bpda_roi_min:.2f} dB | "
+        f"ROI >= 32 dB: {n_roi_ge32}/{n_succ}"
     )
+    if chosen_sample_info is not None:
+        print(
+            f"Sample scelto: Frame {chosen_sample_info['frame_idx']} "
+            f"(clean_zone={chosen_sample_info['is_clean_zone']}, "
+            f"Full={chosen_sample_info['full_psnr']:.2f} dB, "
+            f"ROI={chosen_sample_info['roi_psnr']:.2f} dB, conf={chosen_sample_info['conf']:.3f})"
+        )
     print(f"PGD Target Recovery: {recovery_pct:+.1f}% | CSV: {csv_path}")
     print(f"Report: {report_path} | Sample: {sample_path}")
     print("=============================================================================\n")

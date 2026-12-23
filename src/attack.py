@@ -448,20 +448,64 @@ def _squeeze_crop_np(
     return x_sq
 
 
+def _check_realistic_roi_det(
+    detections: List[Detection], roi: Box, frame_shape: Tuple[int, ...]
+) -> Tuple[bool, float]:
+    """Verifica detection 'person' nella ROI con dimensioni realistiche (<= 1.35x ROI)."""
+    fh, fw = frame_shape[:2]
+    x1, y1, x2, y2 = roi
+    roi_w = max(1, x2 - x1)
+    roi_h = max(1, y2 - y1)
+    best_cf = 0.0
+    for dx1, dy1, dx2, dy2, cf in detections:
+        bw, bh = dx2 - dx1, dy2 - dy1
+        dcx, dcy = (dx1 + dx2) * 0.5, (dy1 + dy2) * 0.5
+        if not (x1 <= dcx <= x2 and y1 <= dcy <= y2):
+            continue
+        if bw <= 1.35 * roi_w and bh <= 1.35 * roi_h and bw <= 0.40 * fw and bh <= 0.40 * fh:
+            if cf > best_cf:
+                best_cf = float(cf)
+    return (best_cf > 0.0), best_cf
+
+
+def _apply_roi_delta_bgr(
+    frame: np.ndarray, delta_roi_t: torch.Tensor, roi: Box, eps: float
+) -> Tuple[np.ndarray, float, float]:
+    """Applica la perturbazione RGB/Luminanza solo nella ROI con vincolo rigoroso L_inf <= eps."""
+    x1, y1, x2, y2 = roi
+    delta_rgb = delta_roi_t.detach().squeeze(0).permute(1, 2, 0).cpu().numpy()
+    delta_bgr = delta_rgb[:, :, ::-1]
+    max_px = float(eps * 255.0)
+    delta_full = np.clip(
+        cv2.resize(delta_bgr, (x2 - x1, y2 - y1), interpolation=cv2.INTER_LINEAR) * 255.0,
+        -max_px,
+        max_px,
+    )
+    out = frame.copy()
+    roi_orig = out[y1:y2, x1:x2].astype(np.float32)
+    out[y1:y2, x1:x2] = np.clip(roi_orig + delta_full, 0.0, 255.0).astype(np.uint8)
+    full_psnr = AdversarialAntiCheat.compute_psnr(frame, out)
+    roi_psnr = AdversarialAntiCheat.compute_psnr(frame[y1:y2, x1:x2], out[y1:y2, x1:x2])
+    return out, full_psnr, roi_psnr
+
+
 def generate_adaptive_bpda_hallucination(
     frame: np.ndarray,
     model: torch.nn.Module,
     existing_boxes: Optional[List[Detection]] = None,
     eps: float = config.HALLUC_EPS,
-    steps: int = 45,
+    steps: int = 55,
     seed: Optional[int] = None,
     forced_roi: Optional[Box] = None,
     detector: Any = None,
+    lambda_l2: float = 120.0,
 ) -> Dict[str, Any]:
-    """Honeypot Invisibile Adattivo con BPDA (Straight-Through) + EoT (JPEG [55,80] + Median 3x3).
+    """Honeypot Invisibile Adattivo SOLO LUMINANZA (R=G=B) con BPDA + EoT + L2 + Best-PSNR Early Stopping.
 
-    Parametrizza la perturbazione su griglia a media frequenza (scale=0.5, upsampling bilineare)
-    + TV loss leggera e vincolo rigoroso L_inf <= eps solo all'interno della ROI.
+    - Griglia latente a media frequenza a singolo canale (1, 1, lh, lw) replicata su RGB (anti-aloni
+      cromatici e resistente al chroma subsampling 4:2:0 di JPEG).
+    - Penalita L2 + TV leggera per energia minima e vincolo rigoroso L_inf <= eps solo nella ROI.
+    - Traccia il miglior ROI PSNR valido su filtro reale JPEG q=65 + Median 3x3 con early stopping.
     """
     h, w = frame.shape[:2]
     rng = np.random.default_rng(seed)
@@ -497,6 +541,8 @@ def generate_adaptive_bpda_hallucination(
                 best_fallback = cand
         x1, y1, x2, y2 = chosen_roi if chosen_roi is not None else best_fallback
 
+    roi_box: Box = (x1, y1, x2, y2)
+
     # Letterbox esatto 640x640 allineato a Ultralytics OpenVINO
     img_sz = config.IMG_SIZE
     scale = min(img_sz / float(w), img_sz / float(h))
@@ -522,24 +568,28 @@ def generate_adaptive_bpda_hallucination(
     cx2 = min(img_sz, ((rx2 + 23) // 8) * 8)
     cy2 = min(img_sz, ((ry2 + 23) // 8) * 8)
 
-    # Griglia a media frequenza (scale=0.5 -> blocchi ~2x2 nello spazio 640px, ~3x3 su 960x540)
+    # Griglia a media frequenza SOLO LUMINANZA: 1 canale (1, 1, lh, lw) replicato su R=G=B
     lh = max(8, rh_s // 2)
     lw = max(8, rw_s // 2)
     torch_seed = int(rng.integers(0, 2**31 - 1))
     gen = torch.Generator().manual_seed(torch_seed)
-    z_roi = ((torch.rand((1, 3, lh, lw), generator=gen) * 2.0 - 1.0) * 0.4).requires_grad_(True)
+    z_y = ((torch.rand((1, 1, lh, lw), generator=gen) * 2.0 - 1.0) * 0.25).requires_grad_(True)
 
-    optimizer = torch.optim.Adam([z_roi], lr=0.14)
+    optimizer = torch.optim.Adam([z_y], lr=0.14)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=steps, eta_min=0.02)
 
     roi_clean = x_clean[:, :, ry1:ry2, rx1:rx2]
     best_sq_score = -1.0
-    best_delta = torch.zeros_like(roi_clean)
+    best_sq_delta = torch.zeros_like(roi_clean)
 
-    for _ in range(steps):
+    best_valid_roi_psnr = -1.0
+    best_valid_delta: Optional[torch.Tensor] = None
+
+    for step in range(1, steps + 1):
         optimizer.zero_grad()
-        up = F.interpolate(z_roi, size=(rh_s, rw_s), mode="bilinear", align_corners=False)
-        delta_roi = eps * torch.tanh(up)
+        up_y = F.interpolate(z_y, size=(rh_s, rw_s), mode="bilinear", align_corners=False)
+        delta_y = eps * torch.tanh(up_y)
+        delta_roi = delta_y.repeat(1, 3, 1, 1)
 
         x_adv = x_clean.clone()
         x_adv[:, :, ry1:ry2, rx1:rx2] = (roi_clean + delta_roi).clamp(0.0, 1.0)
@@ -559,11 +609,13 @@ def generate_adaptive_bpda_hallucination(
         preds_cl = raw_cl[0] if isinstance(raw_cl, (tuple, list)) else raw_cl
         loss_cl, cl_sc = _roi_hallucination_loss(preds_cl, rx1, ry1, rx2, ry2)
 
+        # Penalita L2 (energia minima) + TV leggera sulla sola luminanza
+        l2_loss = (delta_y ** 2).mean()
         tv_loss = (
-            (delta_roi[:, :, :, 1:] - delta_roi[:, :, :, :-1]).abs().mean()
-            + (delta_roi[:, :, 1:, :] - delta_roi[:, :, :-1, :]).abs().mean()
+            (delta_y[:, :, :, 1:] - delta_y[:, :, :, :-1]).abs().mean()
+            + (delta_y[:, :, 1:, :] - delta_y[:, :, :-1, :]).abs().mean()
         )
-        loss = 0.70 * loss_sq + 0.30 * loss_cl + 0.04 * tv_loss
+        loss = 0.70 * loss_sq + 0.30 * loss_cl + lambda_l2 * l2_loss + 0.05 * tv_loss
 
         model.zero_grad(set_to_none=True)
         loss.backward()
@@ -572,40 +624,39 @@ def generate_adaptive_bpda_hallucination(
 
         if sq_sc > best_sq_score:
             best_sq_score = sq_sc
-            best_delta = delta_roi.detach().clone()
+            best_sq_delta = delta_roi.detach().clone()
 
-        if sq_sc >= 0.70 and cl_sc >= 0.60:
-            break
+        # Controllo periodico su filtro reale JPEG q=65 + Median 3x3 per Best-PSNR & Early Stopping
+        if detector is not None and ((step >= 10 and step % 4 == 0) or step == steps):
+            cand_out, _, cand_roi_psnr = _apply_roi_delta_bgr(frame, delta_roi, roi_box, eps)
+            ok_cl, cf_cl = _check_realistic_roi_det(detector.detect(cand_out), roi_box, cand_out.shape)
+            if ok_cl and cf_cl >= 0.45:
+                ok_enc, enc = cv2.imencode(".jpg", cand_out, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
+                sq_real = cv2.imdecode(enc, cv2.IMREAD_COLOR) if ok_enc else cand_out
+                sq_real = cv2.medianBlur(sq_real if sq_real is not None else cand_out, 3)
+                ok_def, cf_def = _check_realistic_roi_det(detector.detect(sq_real), roi_box, sq_real.shape)
+                if ok_def and cf_def >= 0.45:
+                    if cand_roi_psnr > best_valid_roi_psnr:
+                        best_valid_roi_psnr = cand_roi_psnr
+                        best_valid_delta = delta_roi.detach().clone()
+                    if cf_def >= 0.55 and cand_roi_psnr >= 34.0:
+                        break
 
-    # Proiezione rigorosa L_inf <= eps esclusivamente dentro la ROI del frame originale
-    delta_rgb = best_delta.squeeze(0).permute(1, 2, 0).numpy()
-    delta_bgr = delta_rgb[:, :, ::-1]
-    max_px_delta = float(eps * 255.0)
-    delta_roi_full = np.clip(
-        cv2.resize(delta_bgr, (x2 - x1, y2 - y1), interpolation=cv2.INTER_LINEAR) * 255.0,
-        -max_px_delta,
-        max_px_delta,
-    )
-
-    out = frame.copy()
-    roi_orig = out[y1:y2, x1:x2].astype(np.float32)
-    out[y1:y2, x1:x2] = np.clip(roi_orig + delta_roi_full, 0.0, 255.0).astype(np.uint8)
-
-    psnr_db = AdversarialAntiCheat.compute_psnr(frame, out)
-    roi_psnr_db = AdversarialAntiCheat.compute_psnr(frame[y1:y2, x1:x2], out[y1:y2, x1:x2])
+    chosen_delta = best_valid_delta if best_valid_delta is not None else best_sq_delta
+    out, psnr_db, roi_psnr_db = _apply_roi_delta_bgr(frame, chosen_delta, roi_box, eps)
 
     dets: List[Detection] = []
     hallucinated = False
     verified_conf = best_sq_score
     if detector is not None:
         dets = detector.detect(out)
-        hallucinated, verified_conf = check_roi_hallucination(dets, (x1, y1, x2, y2))
+        hallucinated, verified_conf = _check_realistic_roi_det(dets, roi_box, out.shape)
     else:
         hallucinated = best_sq_score >= config.CONF_THRESHOLD
 
     return {
         "frame": out,
-        "roi": (x1, y1, x2, y2),
+        "roi": roi_box,
         "psnr_db": psnr_db,
         "roi_psnr_db": roi_psnr_db,
         "hallucinated": hallucinated,
