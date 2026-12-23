@@ -220,7 +220,11 @@ def run_arms_race(
         bd_yaw, bd_pitch, bd_shoot = agent.predict(bd_in, bpda_def_frame.shape)
         bpda_def_baited = evaluate_agent.check_agent_baited(bd_ok, bd_yaw, bd_pitch, bd_shoot, roi, bpda_def_frame.shape)
 
-        sample_score = (10.0 if bd_ok else 0.0) + bd_conf + 0.02 * bpda["roi_psnr_db"]
+        # Seleziona un frame campione rappresentativo: lontano da radar/killfeed e con ROI PSNR vicino alla media (~33.6 dB)
+        fh, fw = clean_frame.shape[:2]
+        in_clean_zone = (rx1 > 0.22 * fw) and (rx2 < 0.72 * fw)
+        psnr_closeness = -abs(bpda["roi_psnr_db"] - 33.6)
+        sample_score = (20.0 if bd_ok else 0.0) + (10.0 if in_clean_zone else 0.0) + psnr_closeness + 0.5 * bd_conf
         if sample_score > best_sample_score:
             best_sample_score = sample_score
             best_sample = (

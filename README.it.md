@@ -78,11 +78,12 @@ Per simulare un cheat adattivo che tenta di ripulire il rumore avversario prima 
 ![Arms Race Defense Evaluation](data/step4_defense_report.png)
 
 ![Adaptive BPDA+EoT Honeypot Visual Verification](data/step4_bpda_honeypot_sample.png)
-*Verifica visiva onesta dell'Honeypot Adattivo BPDA+EoT (`eps=0.05`): zoom 2x sul muro pulito (1) vs. ROI BPDA+EoT a `39.2 dB` (2), frame intero a `54.9 dB` (3) e `YOLOv8n` che allucina `FAKE person 0.89` DOPO l'intero filtro `JPEG q=65 + Median 3x3` (4).*
+*Verifica visiva onesta su un frame rappresentativo pulito (`eps=0.05`, lontano da radar e killfeed): zoom 2x sulla ROI pulita (1) vs. ROI BPDA+EoT a `30.9 dB` (2), frame intero a `47.0 dB` (3) e `YOLOv8n` che allucina `FAKE person 0.65` DOPO l'intero filtro `JPEG q=65 + Median 3x3` (4).*
 
 **Analisi Critica — Ciclo Completo dell'Arms Race e Principio del Deadlock:**
 - **Tenuta del Blinding PGD:** contro il PGD per-frame, `JPEG q=65 + Median 3x3` recupera solo il **`+8.1%`** dei target persi (`1.56 -> 1.75` contro `3.88` puliti) e mantiene l'Aim Disruption al **`68.8%`**.
-- **Chiusura del Ciclo con BPDA+EoT (*Athalye et al., ICML 2018*):** mentre l'Honeypot Standard (`ROI PSNR 35.1 dB`) crolla dal **`100.0%` allo `0.0%`** sotto Feature Squeezing, ottimizzare perturbazioni a media frequenza con **BPDA Straight-Through + EoT** ripristina la sopravvivenza all'**`87.5%` di Hallucination** e all'**`81.2%` di Agent Baited** dopo `JPEG q=65 + Median 3x3`, con un modesto compromesso di `-1.5 dB` sul ROI PSNR (`35.1 dB -> 33.61 dB` medio, ancora sopra la soglia di `32 dB`).
+- **Chiusura del Ciclo con BPDA+EoT (*Athalye et al., ICML 2018*):** mentre l'Honeypot Standard (`ROI PSNR 35.1 dB`) crolla dal **`100.0%` allo `0.0%`** sotto Feature Squeezing, ottimizzare perturbazioni a media frequenza con **BPDA Straight-Through + EoT** ripristina la sopravvivenza all'**`87.5%` di Hallucination** e all'**`81.2%` di Agent Baited** dopo `JPEG q=65 + Median 3x3`, con un modesto compromesso medio di `-1.5 dB` sul ROI PSNR (`35.1 dB -> 33.61 dB`).
+- **Compromesso Percettivo allo Zoom 2x:** a schermo intero durante il gameplay la perturbazione rimane impercettibile (`49.97 dB` Full PSNR medio). Ispezionando però la ROI allo zoom 2x, il vincolo di sopravvivenza a `JPEG + Median` sposta l'ottimizzazione dalle alte frequenze invisibili verso **feature semantiche a media frequenza** (producendo talvolta una leggerissima sagoma spettrale su muri piatti, coerente con *Ilyas et al., NeurIPS 2019*) e porta il caso peggiore a `29.85 dB` di ROI PSNR.
 - **Il Deadlock per l'Attaccante:** una volta che l'Honeypot sopravvive allo squeezing standard, lo sviluppatore del cheat resta bloccato in un compromesso perdente: aumentare la compressione JPEG o la sfocatura fino a cancellare le trappole BPDA+EoT degrada le sagome dei nemici reali e compromette la precisione del proprio aimbot.
 
 ---
@@ -166,6 +167,25 @@ py -3.11 -m venv .venv
 - **Sezione 3 — Arms Race e Feature Squeezing:** `.\.venv\Scripts\python.exe evaluate_defense.py`
 - **Sezione 4 — AI vs. Colorbot Non-AI e Black-Box:** `.\.venv\Scripts\python.exe evaluate_extended.py`
 - **Rigenerazione GIF principale:** `.\.venv\Scripts\python.exe generate_demo_gif.py`
+
+---
+
+## Riferimenti Bibliografici e Provenienza dei Dati
+
+### Letteratura Scientifica
+- **PGD:** A. Madry, A. Makelov, L. Schmidt, D. Tsipras, A. Vladu, *Towards Deep Learning Models Resistant to Adversarial Attacks*, ICLR 2018 (`arXiv:1706.06083`).
+- **Feature Squeezing:** W. Xu, D. Evans, Y. Qi, *Feature Squeezing: Detecting Adversarial Examples in Deep Neural Networks*, NDSS 2018 (`arXiv:1704.01155`).
+- **BPDA / Obfuscated Gradients:** A. Athalye, N. Carlini, D. Wagner, *Obfuscated Gradients Give a False Sense of Security: Circumventing Defenses to Adversarial Examples*, ICML 2018 (`PMLR 80:274-283`).
+- **EoT:** A. Athalye, L. Engstrom, A. Ilyas, K. Kwok, *Synthesizing Robust Adversarial Examples*, ICML 2018 (`PMLR 80:284-293`).
+- **Black-Box Transferability:** Y. Liu, X. Chen, C. Liu, D. Song, *Delving into Transferable Adversarial Examples and Black-box Attacks*, ICLR 2017 (`arXiv:1611.02770`).
+- **Robust Features e Compromesso Percettivo:** A. Ilyas, S. Santurkar, D. Tsipras, L. Engstrom, B. Tran, A. Madry, *Adversarial Examples Are Not Bugs, They Are Features*, NeurIPS 2019 (`arXiv:1905.02175`).
+
+### Dati, Modelli e Proprietà Intellettuale
+- **Training Dataset (`CS2ProAimNet`):** `ArnieRamesh/CounterStrike-Dataset` su Hugging Face (Anirudhh Ramesh, licenza **CC BY-NC 4.0**, replay competitivi HLTV per ricerca non commerciale).
+- **Evaluation Frames (`data/frames/`):** 16 fotogrammi 16:9 estratti offline da gameplay POV pubblico YouTube su mappa *CS2 Aim Botz* (crediti al creator `ConvolkJT`), usati esclusivamente a scopo di ricerca non commerciale.
+- **Modelli Pre-Addestrati e Stack di Inferenza:** `YOLOv8n` e `YOLOv8s` (Ultralytics, pesi pre-addestrati su MS COCO), Intel OpenVINO, ONNX Runtime CPU.
+- **Soglia PSNR (`32 dB`):** convenzione standard di elaborazione immagini per qualità visivamente quasi indistinguibile su immagini 8-bit (`30-35 dB`), affiancata nel progetto da ispezione visiva diretta (zoom 2x).
+- **Marchi e Asset:** *Counter-Strike 2* e i relativi asset grafici appartengono a Valve Corporation.
 
 ---
 

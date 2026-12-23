@@ -78,11 +78,12 @@ To simulate an adaptive cheat attempting to strip out adversarial noise before i
 ![Arms Race Defense Evaluation](data/step4_defense_report.png)
 
 ![Adaptive BPDA+EoT Honeypot Visual Verification](data/step4_bpda_honeypot_sample.png)
-*Honest visual verification of Adaptive BPDA+EoT (`eps=0.05`): 2x zoom on the clean wall ROI (1) vs. BPDA+EoT ROI at `39.2 dB` (2), full frame at `54.9 dB` (3), and `YOLOv8n` hallucinating `FAKE person 0.89` AFTER full-frame `JPEG q=65 + Median 3x3` (4).*
+*Honest visual verification on a representative clean-zone frame (`eps=0.05`, away from radar and killfeed): 2x zoom on the clean floor/wall ROI (1) vs. BPDA+EoT ROI at `30.9 dB` (2), full frame at `47.0 dB` (3), and `YOLOv8n` hallucinating `FAKE person 0.65` AFTER full-frame `JPEG q=65 + Median 3x3` (4).*
 
 **Critical Analysis — Complete Arms Race & Deadlock Principle:**
 - **Resilience of PGD Blinding:** Against Per-Frame PGD evasion, `JPEG q=65 + Median 3x3` recovers only **`+8.1%`** of lost detections (`1.56 -> 1.75` vs. `3.88` clean) and leaves Aim Disruption high at **`68.8%`**.
-- **Closing the Loop with BPDA+EoT (*Athalye et al., ICML 2018*):** Whereas the naive Standard Honeypot (`ROI PSNR 35.1 dB`) collapses from **`100.0%` to `0.0%`** under Feature Squeezing, optimizing medium-frequency perturbations via **BPDA Straight-Through Estimation + EoT** restores survival to **`87.5%` Hallucination** and **`81.2%` Agent Baited** after `JPEG q=65 + Median 3x3`, at a modest `-1.5 dB` ROI PSNR trade-off (`35.1 dB -> 33.61 dB` avg, still above the `32 dB` threshold).
+- **Closing the Loop with BPDA+EoT (*Athalye et al., ICML 2018*):** Whereas the naive Standard Honeypot (`ROI PSNR 35.1 dB`) collapses from **`100.0%` to `0.0%`** under Feature Squeezing, optimizing medium-frequency perturbations via **BPDA Straight-Through Estimation + EoT** restores survival to **`87.5%` Hallucination** and **`81.2%` Agent Baited** after `JPEG q=65 + Median 3x3`, at a modest `-1.5 dB` average ROI PSNR trade-off (`35.1 dB -> 33.61 dB`).
+- **Perceptual Trade-Off Under 2x Inspection:** At full-screen gameplay scale the perturbation stays visually imperceptible (`49.97 dB` mean Full PSNR). However, under direct 2x zoom on flat surfaces, surviving `JPEG + Median` shifts optimization away from invisible high-frequency noise toward **medium-frequency semantic features** (occasionally leaving a faint ghostly texture on flat walls, consistent with *Ilyas et al., NeurIPS 2019*) and brings the worst-case ROI PSNR to `29.85 dB`.
 - **The Defender's Deadlock:** Once the honeypot survives standard input squeezing, the cheat developer is forced into a losing trade-off: cranking up JPEG compression or smoothing aggressively enough to erase BPDA+EoT traps degrades real enemy silhouettes and cripples the aimbot's own accuracy.
 
 ---
@@ -166,6 +167,25 @@ py -3.11 -m venv .venv
 - **Section 3 — Arms Race & Feature Squeezing:** `.\.venv\Scripts\python.exe evaluate_defense.py`
 - **Section 4 — AI vs. Non-AI Colorbot & Black-Box:** `.\.venv\Scripts\python.exe evaluate_extended.py`
 - **Regenerate Showcase GIF:** `.\.venv\Scripts\python.exe generate_demo_gif.py`
+
+---
+
+## References & Data Provenance
+
+### Scientific Literature
+- **PGD:** A. Madry, A. Makelov, L. Schmidt, D. Tsipras, A. Vladu, *Towards Deep Learning Models Resistant to Adversarial Attacks*, ICLR 2018 (`arXiv:1706.06083`).
+- **Feature Squeezing:** W. Xu, D. Evans, Y. Qi, *Feature Squeezing: Detecting Adversarial Examples in Deep Neural Networks*, NDSS 2018 (`arXiv:1704.01155`).
+- **BPDA / Obfuscated Gradients:** A. Athalye, N. Carlini, D. Wagner, *Obfuscated Gradients Give a False Sense of Security: Circumventing Defenses to Adversarial Examples*, ICML 2018 (`PMLR 80:274-283`).
+- **EoT:** A. Athalye, L. Engstrom, A. Ilyas, K. Kwok, *Synthesizing Robust Adversarial Examples*, ICML 2018 (`PMLR 80:284-293`).
+- **Black-Box Transferability:** Y. Liu, X. Chen, C. Liu, D. Song, *Delving into Transferable Adversarial Examples and Black-box Attacks*, ICLR 2017 (`arXiv:1611.02770`).
+- **Robust Features & Perceptual Trade-Off:** A. Ilyas, S. Santurkar, D. Tsipras, L. Engstrom, B. Tran, A. Madry, *Adversarial Examples Are Not Bugs, They Are Features*, NeurIPS 2019 (`arXiv:1905.02175`).
+
+### Data, Models & Intellectual Property
+- **Training Dataset (`CS2ProAimNet`):** `ArnieRamesh/CounterStrike-Dataset` on Hugging Face (Anirudhh Ramesh, **CC BY-NC 4.0** license, competitive HLTV replays for non-commercial research).
+- **Evaluation Frames (`data/frames/`):** 16 clean 16:9 frames extracted offline from public YouTube POV gameplay on *CS2 Aim Botz* (credits to creator `ConvolkJT`), used strictly for non-commercial research.
+- **Pre-Trained Models & Inference Stack:** `YOLOv8n` and `YOLOv8s` (Ultralytics, MS COCO pre-trained weights), Intel OpenVINO, ONNX Runtime CPU.
+- **PSNR Threshold (`32 dB`):** Standard image-processing convention for visually near-indistinguishable quality on 8-bit images (`30-35 dB`), paired in this repository with direct 2x zoom visual inspection.
+- **Trademarks & Assets:** *Counter-Strike 2* and its visual assets belong to Valve Corporation.
 
 ---
 
