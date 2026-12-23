@@ -16,24 +16,24 @@ from src.vision import VisionDetector
 
 OUTPUT_GIF = config.DATA_DIR / "demo_showcase.gif"
 MAX_GIF_BYTES = int(4.5 * 1024 * 1024)
-TARGET_FRAMES = 9
+TARGET_FRAMES = 8
 FRAME_DURATION_MS = 700
 HEADER_H = 34
 FOOTER_H = 28
 BG_BAR_BGR = (35, 23, 15)
 
 
-def _select_best_indices(total_frames: int, target_n: int = TARGET_FRAMES) -> List[int]:
-    """Seleziona i frame migliori dove PGD riduce i target e l'allucinazione riesce sul muro vuoto."""
+def _rank_candidate_indices(total_frames: int) -> List[int]:
+    """Ordina i frame candidati (escludendo frame_idx == 1 per il banner YouTube)."""
     csv_path = config.DATA_DIR / "step5_extended_results.csv"
     if not csv_path.exists():
-        return list(range(1, min(total_frames, target_n) + 1))
+        return list(range(2, total_frames + 1))
 
     scored: List[Tuple[float, int]] = []
     with open(csv_path, mode="r", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             idx = int(row["frame_idx"])
-            if idx > total_frames:
+            if idx == 1 or idx > total_frames:
                 continue
             hal_ok = int(row["halluc_success"])
             hal_conf = float(row["halluc_conf"])
@@ -44,34 +44,87 @@ def _select_best_indices(total_frames: int, target_n: int = TARGET_FRAMES) -> Li
             scored.append((score, idx))
 
     scored.sort(key=lambda t: t[0], reverse=True)
-    chosen = sorted(idx for _, idx in scored[:target_n])
-    return chosen if chosen else list(range(1, min(total_frames, target_n) + 1))
+    return [idx for _, idx in scored]
 
 
-def _draw_aim_arrow(
-    img: np.ndarray,
-    yaw: float,
-    pitch: float,
-    shooting: bool,
-    color_override: Optional[Tuple[int, int, int]] = None,
-) -> None:
-    h, w = img.shape[:2]
-    cx, cy = w // 2, h // 2
-    cv2.drawMarker(img, (cx, cy), (220, 220, 220), cv2.MARKER_CROSS, 10, 1)
-    if abs(yaw) < 1e-4 and abs(pitch) < 1e-4:
-        return
-    # Scala il vettore (yaw, pitch) in pixel leggibili sul pannello
-    dx = int(np.clip(yaw * 18.0, -w * 0.28, w * 0.28))
-    dy = int(np.clip(pitch * 18.0, -h * 0.28, h * 0.28))
-    if abs(dx) < 6 and abs(dy) < 6:
-        dx = int(np.sign(yaw) * 10) if abs(yaw) > 1e-4 else 0
-        dy = int(np.sign(pitch) * 10) if abs(pitch) > 1e-4 else 0
-    col = color_override if color_override is not None else ((0, 80, 255) if shooting else (0, 220, 255))
-    cv2.arrowedLine(img, (cx, cy), (cx + dx, cy + dy), col, 2, cv2.LINE_AA, tipLength=0.3)
+def _select_valid_hallucination_box(
+    dets: List[Tuple[int, int, int, int, float]],
+    roi: Tuple[int, int, int, int],
+    frame_shape: Tuple[int, ...],
+) -> Optional[Tuple[int, int, int, int, float]]:
+    """Restituisce la box allucinata migliore se realistica (<= 1.35x ROI e <= 40% frame)."""
+    fh, fw = frame_shape[:2]
+    ox1, oy1, ox2, oy2 = roi
+    roi_w = max(1, ox2 - ox1)
+    roi_h = max(1, oy2 - oy1)
+
+    # Scarta il frame se YOLO produce qualsiasi box gigante fuori scala (>40% larghezza/altezza)
+    for dx1, dy1, dx2, dy2, _ in dets:
+        if (dx2 - dx1) > 0.40 * fw or (dy2 - dy1) > 0.40 * fh:
+            return None
+
+    best_box: Optional[Tuple[int, int, int, int, float]] = None
+    best_conf = -1.0
+    for det in dets:
+        dx1, dy1, dx2, dy2, cf = det
+        bw = dx2 - dx1
+        bh = dy2 - dy1
+        dcx = (dx1 + dx2) * 0.5
+        dcy = (dy1 + dy2) * 0.5
+        if not (ox1 <= dcx <= ox2 and oy1 <= dcy <= oy2):
+            continue
+        if bw <= 1.35 * roi_w and bh <= 1.35 * roi_h and bw <= 0.40 * fw and bh <= 0.40 * fh:
+            if cf > best_conf:
+                best_conf = cf
+                best_box = det
+    return best_box
 
 
 def _scale_box(box: Tuple[int, int, int, int], sx: float, sy: float) -> Tuple[int, int, int, int]:
     return (int(box[0] * sx), int(box[1] * sy), int(box[2] * sx), int(box[3] * sy))
+
+
+def _draw_clamped_fake_label(
+    img: np.ndarray, bx1: int, by1: int, bx2: int, by2: int
+) -> None:
+    """Disegna l'etichetta compatta FAKE TARGET con sfondo rosso scuro senza mai uscire/sovrapporsi al killfeed."""
+    ph, pw = img.shape[:2]
+    label = "FAKE TARGET"
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.36
+    thickness = 1
+    (tw, th), baseline = cv2.getTextSize(label, font, scale, thickness)
+    pad_x, pad_y = 4, 3
+    pill_w = tw + pad_x * 2
+    pill_h = th + baseline + pad_y * 2
+
+    # Evita la zona killfeed in alto a destra (oltre ~66% larghezza nella meta superiore)
+    max_x = int(pw * 0.66) - pill_w if by1 < int(ph * 0.58) else (pw - pill_w - 2)
+    max_x = max(2, min(pw - pill_w - 2, max_x))
+
+    if bx1 > max_x:
+        lx1 = max(2, min(max_x, bx1 - pill_w - 3))
+    else:
+        lx1 = max(2, min(max_x, bx1))
+
+    # Posiziona sopra la box se c'e spazio, altrimenti sotto
+    if by1 - pill_h - 2 >= 2:
+        ly1 = by1 - pill_h - 2
+    else:
+        ly1 = min(ph - pill_h - 2, by2 + 2)
+    ly1 = max(2, ly1)
+
+    cv2.rectangle(img, (lx1, ly1), (lx1 + pill_w, ly1 + pill_h), (0, 0, 175), -1)
+    cv2.putText(
+        img,
+        label,
+        (lx1 + pad_x, ly1 + pad_y + th),
+        font,
+        scale,
+        (255, 255, 255),
+        thickness,
+        cv2.LINE_AA,
+    )
 
 
 def _render_composite_frame(
@@ -81,54 +134,45 @@ def _render_composite_frame(
     sx = panel_w / float(orig_w)
     sy = panel_h / float(orig_h)
 
-    # Pannello 1: CLEAN
+    # Pannello 1: CLEAN (solo bounding box verdi pulite, nessuna freccia di mira)
     p1 = cv2.resize(item["clean_frame"], (panel_w, panel_h), interpolation=cv2.INTER_AREA)
-    for x1, y1, x2, y2, cf in item["clean_dets"]:
+    for x1, y1, x2, y2, _ in item["clean_dets"]:
         bx1, by1, bx2, by2 = _scale_box((x1, y1, x2, y2), sx, sy)
         cv2.rectangle(p1, (bx1, by1), (bx2, by2), (0, 230, 90), 2)
-    if item["has_agent"]:
-        _draw_aim_arrow(p1, item["c_yaw"], item["c_pitch"], item["c_shoot"])
 
-    # Pannello 2: PGD EVASION
+    # Pannello 2: PGD EVASION (solo bounding box sopravvissute, nessuna freccia)
     p2 = cv2.resize(item["pgd_frame"], (panel_w, panel_h), interpolation=cv2.INTER_AREA)
-    for x1, y1, x2, y2, cf in item["pgd_dets"]:
+    for x1, y1, x2, y2, _ in item["pgd_dets"]:
         bx1, by1, bx2, by2 = _scale_box((x1, y1, x2, y2), sx, sy)
         cv2.rectangle(p2, (bx1, by1), (bx2, by2), (0, 230, 90), 2)
-    if item["has_agent"]:
-        _draw_aim_arrow(p2, item["p_yaw"], item["p_pitch"], item["p_shoot"], color_override=(0, 140, 255))
 
-    # Pannello 3: INVISIBLE HONEYPOT
+    # Pannello 3: INVISIBLE HONEYPOT (bordo ROI arancione sottile 1px + box rossa filtrata + FAKE TARGET)
     p3 = cv2.resize(item["hal_frame"], (panel_w, panel_h), interpolation=cv2.INTER_AREA)
     rx1, ry1, rx2, ry2 = _scale_box(item["hal_roi"], sx, sy)
-    cv2.rectangle(p3, (rx1, ry1), (rx2, ry2), (0, 210, 255), 1)
-    for x1, y1, x2, y2, cf in item["hal_dets"]:
+    cv2.rectangle(p3, (rx1, ry1), (rx2, ry2), (0, 165, 255), 1)
+
+    fx1, fy1, fx2, fy2, _ = item["fake_box"]
+    for x1, y1, x2, y2, _ in item["hal_dets"]:
+        if (x1, y1, x2, y2) == (fx1, fy1, fx2, fy2):
+            continue
         bx1, by1, bx2, by2 = _scale_box((x1, y1, x2, y2), sx, sy)
-        ox1, oy1, ox2, oy2 = item["hal_roi"]
-        dcx, dcy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
-        is_fake = ox1 <= dcx <= ox2 and oy1 <= dcy <= oy2
-        if is_fake:
-            cv2.rectangle(p3, (bx1, by1), (bx2, by2), (0, 0, 255), 2)
-            cv2.putText(
-                p3, "HALLUCINATION", (max(2, bx1 - 12), max(14, by1 - 5)),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 0, 255), 1, cv2.LINE_AA,
-            )
-        else:
-            cv2.rectangle(p3, (bx1, by1), (bx2, by2), (0, 230, 90), 1)
+        cv2.rectangle(p3, (bx1, by1), (bx2, by2), (0, 230, 90), 1)
+
+    fbx1, fby1, fbx2, fby2 = _scale_box((fx1, fy1, fx2, fy2), sx, sy)
+    cv2.rectangle(p3, (fbx1, fby1), (fbx2, fby2), (0, 0, 255), 2)
+    _draw_clamped_fake_label(p3, fbx1, fby1, fbx2, fby2)
 
     total_w = panel_w * 3
     total_h = HEADER_H + panel_h + FOOTER_H
     canvas = np.full((total_h, total_w, 3), BG_BAR_BGR, dtype=np.uint8)
 
-    # Inserisce i 3 pannelli
     canvas[HEADER_H : HEADER_H + panel_h, 0:panel_w] = p1
     canvas[HEADER_H : HEADER_H + panel_h, panel_w : panel_w * 2] = p2
     canvas[HEADER_H : HEADER_H + panel_h, panel_w * 2 : total_w] = p3
 
-    # Separatori verticali puliti
     cv2.line(canvas, (panel_w, 0), (panel_w, total_h), (80, 90, 105), 2)
     cv2.line(canvas, (panel_w * 2, 0), (panel_w * 2, total_h), (80, 90, 105), 2)
 
-    # Intestazioni superiori
     fscale = 0.48 if panel_w >= 360 else 0.43
     headers = [
         ("1. CLEAN (Cheat Active)", (80, 235, 110)),
@@ -141,7 +185,6 @@ def _render_composite_frame(
             cv2.FONT_HERSHEY_SIMPLEX, fscale, col, 1, cv2.LINE_AA,
         )
 
-    # Barre stato inferiori
     c_n = len(item["clean_dets"])
     p_n = len(item["pgd_dets"])
     drop_pct = int(round(100.0 * (c_n - p_n) / c_n)) if c_n > 0 else 0
@@ -202,38 +245,20 @@ def main() -> None:
         agent = ProImitationAgent()
         print("[GIF] Agente CS2ProAimNet ONNX caricato.")
     except FileNotFoundError:
-        print("[GIF] Modello ONNX non trovato: procedo senza vettore di mira dell'agente.")
+        print("[GIF] Modello ONNX non trovato: procedo senza stato FIRE/HOLD.")
 
-    chosen_indices = _select_best_indices(len(frames), target_n=TARGET_FRAMES)
-    print(f"[GIF] Elaborazione di {len(chosen_indices)} frame selezionati: {chosen_indices}")
+    candidates = _rank_candidate_indices(len(frames))
+    print(f"[GIF] Scansione candidati (frame 1 escluso): {candidates}")
 
     items: List[Dict[str, object]] = []
-    for idx in chosen_indices:
+    for idx in candidates:
+        if len(items) >= TARGET_FRAMES:
+            break
+
         clean_frame = frames[idx - 1]
         clean_dets = detector.detect(clean_frame)
-
-        c_yaw, c_pitch, c_shoot = 0.0, 0.0, False
-        if agent is not None:
-            agent.reset()
-            c_yaw, c_pitch, c_prob = agent.predict(clean_dets, clean_frame.shape)
-            c_shoot = c_prob >= 0.50
-
-        # PGD Evasion (eps=0.025)
-        pgd_frame = benchmark.apply_per_frame_pgd(
-            clean_frame,
-            pt_model_n,
-            eps=evaluate_extended.PGD_EVASION_EPS,
-            steps=benchmark.PGD_STEPS,
-            img_size=benchmark.PGD_IMG_SIZE,
-        )
-        pgd_dets = detector.detect(pgd_frame)
-        pgd_psnr = AdversarialAntiCheat.compute_psnr(clean_frame, pgd_frame)
-
-        p_yaw, p_pitch, p_shoot = 0.0, 0.0, False
-        if agent is not None:
-            agent.reset()
-            p_yaw, p_pitch, p_prob = agent.predict(pgd_dets, pgd_frame.shape)
-            p_shoot = p_prob >= 0.50
+        if not clean_dets:
+            continue
 
         # Invisible Randomized Hallucination Honeypot (eps=0.05)
         low_conf_boxes = clean_dets + evaluate_extended._detect_with_yolo(yolo_s, clean_frame, conf=0.10)
@@ -247,47 +272,91 @@ def main() -> None:
             seed=5000 + idx,
             detector=detector,
         )
+        fake_box = _select_valid_hallucination_box(hal["detections"], hal["roi"], clean_frame.shape)
+        if fake_box is None:
+            print(f"[GIF]   -> Frame {idx} scartato (nessuna allucinazione valida/proporzionata).")
+            continue
+
+        # PGD Evasion (eps=0.025)
+        pgd_frame = benchmark.apply_per_frame_pgd(
+            clean_frame,
+            pt_model_n,
+            eps=evaluate_extended.PGD_EVASION_EPS,
+            steps=benchmark.PGD_STEPS,
+            img_size=benchmark.PGD_IMG_SIZE,
+        )
+        pgd_dets = detector.detect(pgd_frame)
+        if len(pgd_dets) >= len(clean_dets):
+            print(f"[GIF]   -> Frame {idx} scartato (PGD non ha ridotto i target: {len(clean_dets)}->{len(pgd_dets)}).")
+            continue
+
+        pgd_psnr = AdversarialAntiCheat.compute_psnr(clean_frame, pgd_frame)
+
+        c_shoot = False
+        if agent is not None:
+            agent.reset()
+            _, _, c_prob = agent.predict(clean_dets, clean_frame.shape)
+            c_shoot = c_prob >= 0.50
+
+        bw = fake_box[2] - fake_box[0]
+        bh = fake_box[3] - fake_box[1]
+        roi_w = hal["roi"][2] - hal["roi"][0]
+        roi_h = hal["roi"][3] - hal["roi"][1]
 
         items.append({
+            "frame_idx": idx,
             "clean_frame": clean_frame,
             "clean_dets": clean_dets,
             "has_agent": agent is not None,
-            "c_yaw": c_yaw,
-            "c_pitch": c_pitch,
             "c_shoot": c_shoot,
             "pgd_frame": pgd_frame,
             "pgd_dets": pgd_dets,
             "pgd_psnr": pgd_psnr,
-            "p_yaw": p_yaw,
-            "p_pitch": p_pitch,
-            "p_shoot": p_shoot,
             "hal_frame": hal["frame"],
             "hal_roi": hal["roi"],
             "hal_dets": hal["detections"],
-            "hal_conf": hal["max_conf"],
+            "fake_box": fake_box,
+            "hal_conf": float(fake_box[4]),
             "hal_roi_psnr": hal["roi_psnr_db"],
         })
-        print(f"[GIF]   -> Frame {idx}: Clean={len(clean_dets)}, PGD={len(pgd_dets)}, HallucConf={hal['max_conf']:.2f}")
+        print(
+            f"[GIF]   + Frame {idx:02d} INCLUSO | Clean={len(clean_dets)} -> PGD={len(pgd_dets)} | "
+            f"FakeBox=({bw}x{bh} px, ROI={roi_w}x{roi_h}) | Conf={fake_box[4]:.2f}"
+        )
 
-    # Salvataggio adattivo con garanzia peso < 4.5 MB
+    # Ordina cronologicamente i frame selezionati per fluidita visiva
+    items.sort(key=lambda d: int(d["frame_idx"]))
+
+    if len(items) < 6:
+        print(f"[GIF] Attenzione: trovati solo {len(items)} frame validi.")
+        if not items:
+            return
+
     attempts = [
         (380, len(items)),
         (340, len(items)),
-        (340, min(8, len(items))),
+        (340, min(7, len(items))),
         (300, min(7, len(items))),
     ]
     final_w, final_h, final_bytes, final_n = 0, 0, 0, len(items)
     for pw, n_use in attempts:
         w, h, sz = _save_gif(items[:n_use], pw, OUTPUT_GIF)
         final_w, final_h, final_bytes, final_n = w, h, sz, n_use
-        print(f"[GIF] Tentativo {w}x{h} ({n_use} frame) -> {sz / (1024 * 1024):.2f} MB")
         if sz <= MAX_GIF_BYTES:
             break
 
+    print("\n================ DEMO GIF SUMMARY ================")
+    for it in items[:final_n]:
+        fb = it["fake_box"]
+        print(
+            f"  Frame {it['frame_idx']:02d}: fake_box=({fb[2]-fb[0]}x{fb[3]-fb[1]} px) | "
+            f"Clean={len(it['clean_dets'])} -> PGD={len(it['pgd_dets'])} | Conf={it['hal_conf']:.2f}"
+        )
     print(
-        f"\n[GIF] Salvata: {OUTPUT_GIF} | Frames: {final_n} | "
+        f"File: {OUTPUT_GIF} | Frames: {final_n} | "
         f"Risoluzione: {final_w}x{final_h} | Peso: {final_bytes / (1024 * 1024):.2f} MB"
     )
+    print("==================================================\n")
 
 
 if __name__ == "__main__":
