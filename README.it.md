@@ -6,10 +6,10 @@ Sistema modulare end-to-end di **Computer Vision**, **Adversarial Machine Learni
 
 ## In Breve (Spiegazione Non Tecnica)
 
-- **Il Problema:** I trucchi moderni nei videogiochi competitivi non modificano piu la memoria del gioco; usano l'intelligenza artificiale per limitarsi a "guardare" lo schermo come farebbe un essere umano e mirare in automatico, risultando quasi invisibili agli anti-cheat tradizionali.
+- **Il Problema:** I trucchi moderni nei videogiochi competitivi non modificano più la memoria del gioco; usano l'intelligenza artificiale per limitarsi a "guardare" lo schermo come farebbe un essere umano e mirare in automatico, risultando quasi invisibili agli anti-cheat tradizionali.
 - **L'Idea:** Invece di scansionare il computer del giocatore, questo progetto testa una **difesa intelligenza artificiale contro intelligenza artificiale** applicata direttamente alle immagini del gioco con due tecniche: un rumore visivo microscopico (invisibile all'occhio umano, ma capace di "accecare" il programma automatico) e piccole "trappole" visive che un umano ignora ma che un bot prende di mira per riflesso.
-- **L'Esperimento:** Per mettere alla prova queste difese in modo realistico, abbiamo costruito un intero giocatore automatico simulato ("occhi" per riconoscere i personaggi piu un "cervello" allenato guardando vere partite di giocatori professionisti) e abbiamo poi simulato una corsa agli armamenti in cui il bot applica filtri all'immagine per provare ad aggirare le difese.
-- **Il Risultato:** Anche quando il bot aggiunge filtri per ripulire l'immagine e reagire, combinare il disturbo visivo con le trappole comportamentali continua a smascherare il comportamento robotico, dimostrando perche una difesa a piu strati funziona sempre meglio di una singola contromisura.
+- **L'Esperimento:** Per mettere alla prova queste difese in modo realistico, abbiamo costruito un intero giocatore automatico simulato ("occhi" per riconoscere i personaggi più un "cervello" allenato guardando vere partite di giocatori professionisti) e abbiamo poi simulato una corsa agli armamenti in cui il bot applica filtri all'immagine per provare ad aggirare le difese.
+- **Il Risultato:** Anche quando il bot aggiunge filtri per ripulire l'immagine e reagire, combinare il disturbo visivo con le trappole comportamentali continua a smascherare il comportamento robotico, dimostrando perché una difesa a più strati funziona sempre meglio di una singola contromisura.
 
 ---
 
@@ -21,21 +21,21 @@ Inferenza locale leggera su CPU-only (**Intel Core i7-1255U / Iris Xe**, zero CU
 
 Valutazione Paired A/B su **25 frame attivi** di gameplay **CS2 Aim Botz** (stessi identici frame, `YOLOv8n` OpenVINO, budget di perturbazione `L_inf = 0.025`):
 
-| Modalita | Efficacia | Qualita Visiva (PSNR) | Note |
+| Modalità | Efficacia | Qualità Visiva (PSNR) | Note |
 | :--- | :---: | :---: | :--- |
 | **Cached MTD (`eps=0.025`)** | `-9.6%` target rilevati | **42.5 dB** | Ultra-veloce su CPU (~4 ms/frame), ma limitato contro bersagli nitidi |
-| **True Per-Frame PGD (`eps=0.025`)** | **`-67.3%` target rilevati** | **38.3 dB** | Sopra la soglia di impercettibilita umana (`32 dB`) |
+| **True Per-Frame PGD (`eps=0.025`)** | **`-67.3%` target rilevati** | **38.3 dB** | Sopra la soglia di impercettibilità umana (`32 dB`) |
 | **Adversarial Honeypot (`alpha=0.30`)** | `12.0%` trigger rate | Stealth | Trappola discreta, sensibile allo sfondo scuro dell'HUD |
 | **Adversarial Honeypot (`alpha=0.50`)** | **`92.0%` trigger rate** | Bilanciata | Induce falsi positivi `person` per smascherare vision-cheat |
 
-- **Contesto sperimentale (`aim_botz`):** la mappa rappresenta un *worst-case stress test* per il blinding, poiche i bot sono fermi su sfondi puliti e ad alto contrasto (condizione ideale per YOLO).
-- **Impatto HUD/Killfeed sull'Honeypot:** il calo del trigger rate a `alpha=0.30` (12.0%) e dovuto alla presenza del killfeed scuro/denso nell'angolo in alto a destra, superato portando l'opacita a `alpha=0.50` (92.0%).
+- **Contesto sperimentale (`aim_botz`):** la mappa rappresenta un *worst-case stress test* per il blinding, poiché i bot sono fermi su sfondi puliti e ad alto contrasto (condizione ideale per YOLO).
+- **Impatto HUD/Killfeed sull'Honeypot:** il calo del trigger rate a `alpha=0.30` (12.0%) è dovuto alla presenza del killfeed scuro/denso nell'angolo in alto a destra, superato portando l'opacità a `alpha=0.50` (92.0%).
 
 ---
 
 ## Step 3 — Pro-Player Imitation Learning Agent (`CS2ProAimNet`)
 
-Per valutare l'impatto reale dell'anti-cheat sul comportamento di un agente autonomo (oltre le sole bounding box), e stato addestrato su **Google Colab (GPU T4)** un agente di Behavioral Cloning (`CS2ProAimNet`) su veri match competitivi HLTV dal dataset **`ArnieRamesh/CounterStrike-Dataset`**:
+Per valutare l'impatto reale dell'anti-cheat sul comportamento di un agente autonomo (oltre le sole bounding box), è stato addestrato su **Google Colab (GPU T4)** un agente di Behavioral Cloning (`CS2ProAimNet`) su veri match competitivi HLTV dal dataset **`ArnieRamesh/CounterStrike-Dataset`**:
 
 - **Data Engineering & Bilanciamento:** campionamento distribuito uniformemente su tutto il dataset (evitando il bias dei primi secondi di spawn), estrazione del vero bit `fire` (indice `7`, frequenza reale `4.25%` su `1.928` campioni con target visibili) e gestione dello sbilanciamento con `BCEWithLogitsLoss(pos_weight=10.0)`.
 - **Performance di Validazione & Deploy:** raggiunti **`93.5%` Val Shoot Accuracy** e **`51.0%` Val Shoot F1-Score**, poi esportato in un singolo file `ONNX` (`opset 17`) per inferenza CPU locale `< 1 ms` tramite `onnxruntime` (`src/agent.py`).
@@ -44,7 +44,7 @@ Per valutare l'impatto reale dell'anti-cheat sul comportamento di un agente auto
 
 ### Valutazione End-to-End (`YOLO -> CS2ProAimNet`) su 20 frame attivi (`CS2 Aim Botz`)
 
-| Condizione | Shoot Rate | Aim Disruption / Bait | Qualita Visiva (PSNR) |
+| Condizione | Shoot Rate | Aim Disruption / Bait | Qualità Visiva (PSNR) |
 | :--- | :---: | :---: | :---: |
 | **CLEAN (Baseline)** | `35.0%` | `--` | `INF` |
 | **Per-Frame PGD (`eps=0.025`)** | **`5.0%` (`-85.7%` drop)** | **`80.0%` Aim Disruption** | **`38.30 dB`** |
@@ -56,7 +56,7 @@ Per valutare l'impatto reale dell'anti-cheat sul comportamento di un agente auto
 
 ## Step 4 — Adversarial Arms Race & Defense-in-Depth (`Feature Squeezing`)
 
-Per simulare un attaccante avanzato che tenta di neutralizzare l'anti-cheat avversario, e stata implementata in `src/defense.py` la contromisura **Feature Squeezing** (ispirata a *Xu et al., NDSS*) in puro OpenCV/NumPy (`JPEG quality=65 + Median 3x3`, latenza **`7.07 ms/frame`** su CPU).
+Per simulare un attaccante avanzato che tenta di neutralizzare l'anti-cheat avversario, è stata implementata in `src/defense.py` la contromisura **Feature Squeezing** (ispirata a *Xu et al., NDSS*) in puro OpenCV/NumPy (`JPEG quality=65 + Median 3x3`, latenza **`7.07 ms/frame`** su CPU).
 
 ### Risultati Arms Race su 20 frame attivi (`CS2 Aim Botz`)
 
@@ -71,7 +71,7 @@ Per simulare un attaccante avanzato che tenta di neutralizzare l'anti-cheat avve
 ![Arms Race Defense Evaluation](data/step4_defense_report.png)
 
 **Takeaway Tecnico (Defense-in-Depth):**
-Feature Squeezing consente al cheat di recuperare parzialmente i bersagli persi sotto PGD (`+19.0%` target recovery) e riduce drasticamente l'efficacia immediata dell'Honeypot; tuttavia, la perdita di dettaglio introdotta dal filtro limita comunque la confidenza di sparo dell'agente (`Shoot Rate 15.0%` vs `50.0%` CLEAN) e lascia un **`20%` di Honeypot Bait Rate** residuo — piu che sufficiente per un rilevamento statistico ad alta confidenza nell'arco di una singola partita. Nessuna singola difesa basta da sola: serve un'architettura **Defense-in-Depth**.
+Feature Squeezing consente al cheat di recuperare parzialmente i bersagli persi sotto PGD (`+19.0%` target recovery) e riduce drasticamente l'efficacia immediata dell'Honeypot; tuttavia, la perdita di dettaglio introdotta dal filtro limita comunque la confidenza di sparo dell'agente (`Shoot Rate 15.0%` vs `50.0%` CLEAN) e lascia un **`20%` di Honeypot Bait Rate** residuo — più che sufficiente per un rilevamento statistico ad alta confidenza nell'arco di una singola partita. Nessuna singola difesa basta da sola: serve un'architettura **Defense-in-Depth**.
 
 ---
 
@@ -95,20 +95,20 @@ Per superare i limiti delle trappole statiche (vulnerabili a retraining), testar
 | **Exp C — Black-Box (`YOLOv8s`)** | Target Medi / Frame | `4.95` | **`3.63` (`-26.6%`)** | `--` | **Transferability Ratio: `44.1%`** su modello sconosciuto |
 
 **Analisi Scientifica Onesta:**
-1. **Perche Randomizzazione + Invisibilita (PSNR) impediscono il Retraining:** variando posizione `(x, y)`, scala `(w, h)` e Random Start del PGD a ogni singolo frame (`100%` di ROI uniche) dentro il vincolo `L_inf <= 0.05` (`Full PSNR 51.71 dB`, `ROI PSNR 35.29 dB`, sopra la soglia di impercettibilita umana di `32 dB`), lo sviluppatore del cheat non puo raccogliere un template fisso per riaddestrare YOLO a ignorare l'esca.
-2. **Perche il Colorbot Non-AI resiste al PGD:** il `ColorbotTriggerbot` opera puramente in spazio colore HSV senza alcuna rete neurale, quindi il rumore avversario PGD (`eps=0.025`) non ne altera il trigger rate (`100% -> 100%`). Allo stesso tempo, dipendere dal solo colore lo rende soggetto a falsi positivi sui toni caldi dei muri (`52.6%`), confermando la necessita di un approccio **Defense-in-Depth** (difese visive + comportamentali + server-side).
-3. **Black-Box Transferability (`YOLOv8n -> YOLOv8s`):** le perturbazioni generate esclusivamente su `YOLOv8n` (`-60.3%` White-Box) trasferiscono comunque su un'architettura piu grande e sconosciuta (`YOLOv8s`) producendo un calo del **`-26.6%`** (**`44.1%` di trasferibilita**). In produzione questo divario si riduce ulteriormente tramite ottimizzazione PGD *ensemble* su piu architetture contemporaneamente.
+1. **Perché Randomizzazione + Invisibilità (PSNR) impediscono il Retraining:** variando posizione `(x, y)`, scala `(w, h)` e Random Start del PGD a ogni singolo frame (`100%` di ROI uniche) dentro il vincolo `L_inf <= 0.05` (`Full PSNR 51.71 dB`, `ROI PSNR 35.29 dB`, sopra la soglia di impercettibilità umana di `32 dB`), lo sviluppatore del cheat non può raccogliere un template fisso per riaddestrare YOLO a ignorare l'esca.
+2. **Perché il Colorbot Non-AI resiste al PGD:** il `ColorbotTriggerbot` opera puramente in spazio colore HSV senza alcuna rete neurale, quindi il rumore avversario PGD (`eps=0.025`) non ne altera il trigger rate (`100% -> 100%`). Allo stesso tempo, dipendere dal solo colore lo rende soggetto a falsi positivi sui toni caldi dei muri (`52.6%`), confermando la necessità di un approccio **Defense-in-Depth** (difese visive + comportamentali + server-side).
+3. **Black-Box Transferability (`YOLOv8n -> YOLOv8s`):** le perturbazioni generate esclusivamente su `YOLOv8n` (`-60.3%` White-Box) trasferiscono comunque su un'architettura più grande e sconosciuta (`YOLOv8s`) producendo un calo del **`-26.6%`** (**`44.1%` di trasferibilità**). In produzione questo divario si riduce ulteriormente tramite ottimizzazione PGD *ensemble* su più architetture contemporaneamente.
 
 ---
 
-## Production Architecture Insights
+## Architettura in Produzione
 
 1. **Blinding lato GPU tramite Shader Dinamici:** Il salto da `-9.6%` (perturbazione generica in cache) a `-67.3%` (PGD adattivo per-frame) a `38.3 dB` dimostra che la perturbazione deve aderire alla geometria reale dei bersagli. In produzione questo si implementa lato GPU tramite **shader dinamici applicati alle texture/skin dei giocatori nemici**, a costo trascurabile e impercettibile per il giocatore umano.
-2. **Honeypot Contestuali & Rotazione Lato Server:** La patch avversaria puo essere integrata in modo naturale su **armi cadute a terra o prop ambientali** per smascherare aimbot/triggerbot basati su CV. Ruotando il **seed lato server a ogni partita** (Moving Target Defense), si impedisce agli sviluppatori di cheat di raccogliere un dataset fisso per adversarial training o filtri mirati.
+2. **Honeypot Contestuali & Rotazione Lato Server:** La patch avversaria può essere integrata in modo naturale su **armi cadute a terra o prop ambientali** per smascherare aimbot/triggerbot basati su CV. Ruotando il **seed lato server a ogni partita** (Moving Target Defense), si impedisce agli sviluppatori di cheat di raccogliere un dataset fisso per adversarial training o filtri mirati.
 
 ---
 
-## Project Structure & Quickstart
+## Struttura del Progetto e Avvio Rapido
 
 ```text
 cs2-ai-security/
@@ -148,6 +148,6 @@ py -3.11 -m venv .venv
 
 ---
 
-## Ethical & Research Disclaimer
+## Disclaimer Etico e di Ricerca
 
 Questo progetto ha scopo esclusivamente **accademico, difensivo e di ricerca** nel campo dell'Adversarial Machine Learning e della sicurezza dei sistemi di Computer Vision. Tutti gli esperimenti sono stati condotti su video pre-registrati e sessioni offline locali tramite sola cattura schermo, senza alcuna lettura/iniezione nella memoria di gioco e senza alcun utilizzo in partite online o server competitivi.
