@@ -18,7 +18,7 @@ class ProImitationAgent:
         if not self.model_path.exists():
             raise FileNotFoundError(
                 f"Modello ONNX non trovato in: {self.model_path}\n"
-                "1) Apri 'notebooks/step3_imitation_learning_colab.ipynb' su Google Colab (GPU T4).\n"
+                "1) Apri 'notebooks/train_imitation_learning_colab.ipynb' su Google Colab (GPU T4).\n"
                 "2) Esegui tutte le celle per addestrare ed esportare 'cs2_il_agent.onnx'.\n"
                 f"3) Copia il file scaricato dentro: {config.MODELS_DIR}"
             )

@@ -152,8 +152,7 @@ cs2-ai-security/
 │   ├── models/                                # Browser ONNX models (yolov8n.onnx, yolov8s.onnx, cs2_il_agent.onnx)
 │   └── assets/                                # Precomputed lossless PNG frames and manifest.json
 ├── notebooks/
-│   ├── train_imitation_learning_colab.ipynb   # Executed Colab T4 notebook used to train and export CS2ProAimNet (ONNX)
-│   └── step3_imitation_learning_colab.ipynb   # Clean training notebook template for Behavioral Cloning on Colab T4 GPU
+│   └── train_imitation_learning_colab.ipynb   # Executed Colab T4 notebook used to train and export CS2ProAimNet (ONNX)
 ├── src/
 │   ├── capture.py                             # Multi-monitor screen capture (mss + pygetwindow)
 │   ├── vision.py                              # YOLOv8n detector accelerated with Intel OpenVINO
