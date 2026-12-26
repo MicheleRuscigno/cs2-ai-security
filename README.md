@@ -47,7 +47,7 @@ The first benchmark compares three video-layer countermeasures on the **16 unifi
 To measure how adversarial countermeasures affect autonomous decision-making beyond raw bounding boxes, a Behavioral Cloning agent (`CS2ProAimNet`) was trained on **Google Colab (T4 GPU)** using competitive HLTV matches from **`ArnieRamesh/CounterStrike-Dataset`**:
 
 - **Data Engineering & Class Imbalance:** Uniform shard-friendly sampling across the dataset avoided round-start spawn bias, yielding **`1,928` target-visible samples** with a realistic firing frequency of **`4.25%`**. Class imbalance was handled via `BCEWithLogitsLoss(pos_weight=10.0)`.
-- **Validation & Deployment:** The MLP achieved **`93.5%` Val Shoot Accuracy** and **`51.0%` Val Shoot F1-Score**, and was exported to a single self-contained `ONNX` model (`opset 17`) for `< 1 ms` CPU inference via `onnxruntime` (`src/agent.py`).
+- **Validation & Deployment:** The MLP achieved **`93.5%` Val Shoot Accuracy** and **`51.0%` Val Shoot F1-Score**, and was exported to a single self-contained `ONNX` model (`opset 17`) for `< 1 ms` CPU inference via `onnxruntime` (`src/agent.py`). The executed Google Colab training notebook is available in [`notebooks/train_imitation_learning_colab.ipynb`](notebooks/train_imitation_learning_colab.ipynb).
 
 ![Pro Imitation Learning Training Curves](data/step3_training_curves.png)
 
@@ -152,7 +152,8 @@ cs2-ai-security/
 │   ├── models/                                # Browser ONNX models (yolov8n.onnx, yolov8s.onnx, cs2_il_agent.onnx)
 │   └── assets/                                # Precomputed lossless PNG frames and manifest.json
 ├── notebooks/
-│   └── step3_imitation_learning_colab.ipynb   # Behavioral Cloning training on Colab T4 GPU -> ONNX
+│   ├── train_imitation_learning_colab.ipynb   # Executed Colab T4 notebook used to train and export CS2ProAimNet (ONNX)
+│   └── step3_imitation_learning_colab.ipynb   # Clean training notebook template for Behavioral Cloning on Colab T4 GPU
 ├── src/
 │   ├── capture.py                             # Multi-monitor screen capture (mss + pygetwindow)
 │   ├── vision.py                              # YOLOv8n detector accelerated with Intel OpenVINO

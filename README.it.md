@@ -47,7 +47,7 @@ Il primo benchmark confronta tre contromisure video-layer sui **16 frame attivi 
 Per misurare l'impatto delle contromisure avversarie sul comportamento decisionale di un agente autonomo oltre le sole bounding box, è stato addestrato su **Google Colab (GPU T4)** un agente di Behavioral Cloning (`CS2ProAimNet`) su veri match competitivi HLTV dal dataset **`ArnieRamesh/CounterStrike-Dataset`**:
 
 - **Data Engineering e Bilanciamento:** il campionamento uniforme shard-friendly su tutto il dataset ha eliminato il bias dei primi secondi di spawn, producendo **`1.928` campioni con target visibili** e una frequenza reale di sparo del **`4.25%`**. Il forte sbilanciamento di classe è stato gestito con `BCEWithLogitsLoss(pos_weight=10.0)`.
-- **Validazione e Deploy:** l'MLP ha raggiunto **`93.5%` Val Shoot Accuracy** e **`51.0%` Val Shoot F1-Score**, ed è stato esportato in un singolo file `ONNX` (`opset 17`) per inferenza CPU locale `< 1 ms` tramite `onnxruntime` (`src/agent.py`).
+- **Validazione e Deploy:** l'MLP ha raggiunto **`93.5%` Val Shoot Accuracy** e **`51.0%` Val Shoot F1-Score**, ed è stato esportato in un singolo file `ONNX` (`opset 17`) per inferenza CPU locale `< 1 ms` tramite `onnxruntime` (`src/agent.py`). Il notebook Google Colab eseguito per addestrare ed esportare `CS2ProAimNet` è disponibile in [`notebooks/train_imitation_learning_colab.ipynb`](notebooks/train_imitation_learning_colab.ipynb).
 
 ![Pro Imitation Learning Training Curves](data/step3_training_curves.png)
 
@@ -152,7 +152,8 @@ cs2-ai-security/
 │   ├── models/                                # Modelli ONNX per browser (yolov8n.onnx, yolov8s.onnx, cs2_il_agent.onnx)
 │   └── assets/                                # Frame PNG lossless pre-calcolati e manifest.json
 ├── notebooks/
-│   └── step3_imitation_learning_colab.ipynb   # Training Behavioral Cloning su Colab GPU T4 -> ONNX
+│   ├── train_imitation_learning_colab.ipynb   # Notebook Colab T4 eseguito per addestrare ed esportare CS2ProAimNet (ONNX)
+│   └── step3_imitation_learning_colab.ipynb   # Template pulito del notebook di training Behavioral Cloning su Colab GPU T4
 ├── src/
 │   ├── capture.py                             # Cattura schermo multi-monitor (mss + pygetwindow)
 │   ├── vision.py                              # Detector YOLOv8n accelerato con Intel OpenVINO
